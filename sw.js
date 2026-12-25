@@ -1,7 +1,7 @@
 /* Swarm service worker — caches the app shell for instant starts and offline reading.
  * Registered at <app base>/sw.js, so every path below is relative to the folder the site lives in
  * (works at /, /swarm/ or any other sub-path). */
-const VERSION = 'swarm-v4';
+const VERSION = 'swarm-v5';
 const SHELL_CACHE = `${VERSION}-shell`;
 const MEDIA_CACHE = `${VERSION}-media`;
 

@@ -6,6 +6,31 @@
   const VAULT_KEY = 'swarm.vault.v1'; // every swarm this browser has joined, so you can hop between them
   const MAX_UPLOAD = 8 * 1024 * 1024;
   const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif'];
+  // Recorded clips + voice notes (cloud mode only). The server allows a little slack on the
+  // clip length for container rounding; the recorders themselves stop at these limits.
+  const VIDEO_CAP_MS = 5000;
+  const VIDEO_SERVER_MAX_MS = 5500;
+  const VOICE_CAP_MS = 60000;
+  const VIDEO_MIN_MS = 500;
+  const CLIP_CAPTION_MAX = 400;
+  // MP4 (H.264 + AAC) first where the browser can record it, then WebM — matches what the server accepts.
+  const RECORDER_VIDEO_TYPES = [
+    'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+    'video/mp4;codecs=avc1,mp4a',
+    'video/mp4',
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+  ];
+  const RECORDER_AUDIO_TYPES = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus',
+    'audio/ogg',
+  ];
+  const VOICE_PLAY_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z" fill="currentColor"/></svg>';
+  const VOICE_PAUSE_ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="4.5" width="4.5" height="15" rx="1.2" fill="currentColor"/><rect x="13.5" y="4.5" width="4.5" height="15" rx="1.2" fill="currentColor"/></svg>';
   const TYPING_IDLE_MS = 3500; // keep the "typing…" bubble up through short thinking pauses
   const GROUP_CAP = 12; // fallback only: the server's room.cap is the source of truth
   const GROUP_FACE = '👥';
@@ -109,6 +134,28 @@
     attachName: $('#attach-name'),
     attachHint: $('#attach-hint'),
     attachRemove: $('#attach-remove'),
+    composerWrap: $('#composer-wrap'),
+    videoBtn: $('#video-btn'),
+    micBtn: $('#mic-btn'),
+    recBar: $('#rec-bar'),
+    recTime: $('#rec-time'),
+    recHint: $('#rec-hint'),
+    recSend: $('#rec-send'),
+    recCancel: $('#rec-cancel'),
+
+    clipLayer: $('#clip-layer'),
+    clipBackdrop: $('#clip-backdrop'),
+    clipCard: $('#clip-card'),
+    clipClose: $('#clip-close'),
+    clipStage: $('#clip-stage'),
+    clipLive: $('#clip-live'),
+    clipResult: $('#clip-result'),
+    clipTimer: $('#clip-timer'),
+    clipStatus: $('#clip-status'),
+    clipCaption: $('#clip-caption'),
+    clipRetake: $('#clip-retake'),
+    clipRecord: $('#clip-record'),
+    clipSend: $('#clip-send'),
 
     gifLayer: $('#gif-layer'),
     gifBackdrop: $('#gif-backdrop'),
@@ -144,6 +191,9 @@
     lastSeen: {},
     typing: new Map(), // userId -> timeout id, for everyone (except me) currently typing
     pendingAttachment: null,
+    localClipUrls: [], // object URLs shown in clip/voice bubbles until the chat is torn down
+    videoNote: null,
+    voiceNote: null,
     gifCatalog: [],
     loaded: false,
     unreadBoundaryId: null,
@@ -645,6 +695,10 @@
   }
 
   function showLanding({ tab = 'create', code = '', notice = '' } = {}) {
+    closeVideoRecorder();
+    stopVoiceRecording({ cancel: true });
+    stopVoicePlayback();
+    revokeClipUrls();
     els.chat.hidden = true;
     els.landing.hidden = false;
     document.body.classList.remove('chat-mode');
@@ -874,11 +928,16 @@
   }
 
   function teardownSocket() {
+    // Leaving (or switching) a swarm: drop any camera/mic in use, stop voice playback and free clip URLs.
+    closeVideoRecorder();
+    stopVoiceRecording({ cancel: true });
+    stopVoicePlayback();
     if (transport) transport.disconnect();
     state.connected = false;
     state.socket = null;
     clearIncomingTyping();
     stopTyping(true);
+    revokeClipUrls();
   }
 
   function connectSocket() {
@@ -1309,6 +1368,16 @@
 
   function isPending(m) { return m && m.pending === true; }
   function isGifMessage(m) { return m.type === 'gif' || (m.type === 'image' && m.mime === 'image/gif'); }
+  function isImageMessage(m) { return !!m && (m.type === 'image' || m.type === 'gif'); }
+  function isVideoMessage(m) { return !!m && m.type === 'video'; }
+  function isAudioMessage(m) { return !!m && m.type === 'audio'; }
+
+  /** Length label: 5000 -> "0:05", 60000 -> "1:00". floor:true counts up while recording. */
+  function fmtStamp(ms, { floor = false } = {}) {
+    const secs = Math.max(0, Number(ms) || 0) / 1000;
+    const total = Math.max(0, floor ? Math.floor(secs) : Math.round(secs));
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+  }
 
   function buildEmptyState() {
     const p = partner();
@@ -1396,8 +1465,10 @@
 
   function buildMessageRow(message, { mine, grouped }) {
     const sender = memberById(message.userId);
-    const isMedia = message.type === 'image' || message.type === 'gif';
+    const isMedia = isImageMessage(message);
     const gif = message.type === 'gif';
+    const isVideo = isVideoMessage(message);
+    const isAudio = isAudioMessage(message);
     const col = el('div', { class: 'msg-col' });
     if (!mine && !grouped && sender) col.append(el('div', { class: 'msg-sender', text: sender.name }));
 
@@ -1408,6 +1479,10 @@
       bubbleAttrs.role = 'button';
       bubbleAttrs.dataset = { action: 'open-media' };
       bubbleAttrs['aria-label'] = `Open ${gif ? 'GIF' : 'photo'}: ${message.name || 'image'}`;
+    } else if (isVideo) {
+      bubbleAttrs.class += ' bubble-video';
+    } else if (isAudio) {
+      bubbleAttrs.class += ' bubble-voice';
     }
     const bubble = el('div', bubbleAttrs);
     if (isMedia) {
@@ -1425,6 +1500,34 @@
       bubble.append(img);
       if (message.text) bubble.append(el('span', { class: 'msg-caption', text: message.text }));
       // long-press / context menu: keep simple, allow saving via lightbox
+    } else if (isVideo) {
+      // Plays inline; tap the native play button. No lightbox for clips.
+      const durationMs = Math.max(0, Number(message.durationMs) || 0);
+      const video = el('video', {
+        class: 'clip-embed',
+        src: message.localUrl || message.url,
+        controls: true,
+        playsinline: true,
+        preload: 'metadata',
+        'aria-label': `Video clip${durationMs ? `, ${fmtStamp(durationMs)} long` : ''}`,
+      });
+      if (message.width && message.height) { video.width = message.width; video.height = message.height; }
+      bubble.append(
+        el('div', { class: 'clip-frame' }, video, el('span', { class: 'clip-badge', text: fmtStamp(durationMs) })),
+      );
+      if (message.text) bubble.append(el('span', { class: 'msg-caption', text: message.text }));
+    } else if (isAudio) {
+      const durationMs = Math.max(0, Number(message.durationMs) || 0);
+      bubble.dataset.voiceSrc = message.localUrl || message.url || '';
+      bubble.dataset.durationMs = String(durationMs);
+      bubble.append(
+        el('button', {
+          type: 'button', class: 'voice-toggle', dataset: { action: 'voice-toggle' },
+          'aria-label': `Play voice note, ${fmtStamp(durationMs)}`, 'aria-pressed': 'false', html: VOICE_PLAY_ICON,
+        }),
+        el('span', { class: 'voice-track', 'aria-hidden': 'true' }, el('span', { class: 'voice-fill' })),
+        el('span', { class: 'voice-time', text: fmtStamp(durationMs) }),
+      );
     } else {
       bubble.append(linkify(message.text || ''));
     }
@@ -1439,6 +1542,109 @@
     }
     row.append(col);
     return row;
+  }
+
+  // -------------------------------------------------------------------------
+  // Voice notes: one shared player, so only one bubble plays at a time
+  // -------------------------------------------------------------------------
+
+  const voice = { audio: null, bubble: null, raf: 0 };
+
+  function voiceParts(bubble) {
+    if (!bubble) return null;
+    const btn = $('.voice-toggle', bubble);
+    const fill = $('.voice-fill', bubble);
+    const time = $('.voice-time', bubble);
+    return btn && fill && time ? { btn, fill, time } : null;
+  }
+
+  function setVoiceToggle(bubble, playing) {
+    const p = voiceParts(bubble);
+    if (!p) return;
+    p.btn.innerHTML = playing ? VOICE_PAUSE_ICON : VOICE_PLAY_ICON;
+    p.btn.setAttribute('aria-pressed', playing ? 'true' : 'false');
+    p.btn.setAttribute('aria-label', playing ? 'Pause voice note' : `Play voice note, ${fmtStamp(Number(bubble.dataset.durationMs) || 0)}`);
+  }
+
+  function resetVoiceBubble(bubble) {
+    const p = voiceParts(bubble);
+    if (!p) return;
+    bubble.classList.remove('is-playing');
+    setVoiceToggle(bubble, false);
+    p.fill.style.transform = 'scaleX(0)';
+    p.time.textContent = fmtStamp(Number(bubble.dataset.durationMs) || 0);
+  }
+
+  /** Stops whatever voice note is playing and resets its bubble (if it is still on the page). */
+  function stopVoicePlayback() {
+    cancelAnimationFrame(voice.raf);
+    voice.raf = 0;
+    const audio = voice.audio;
+    const bubble = voice.bubble;
+    voice.audio = null;
+    voice.bubble = null;
+    if (audio) {
+      audio.onended = null;
+      audio.onerror = null;
+      try { audio.pause(); } catch { /* ignore */ }
+    }
+    if (bubble) resetVoiceBubble(bubble);
+  }
+
+  function paintVoiceProgress() {
+    const audio = voice.audio;
+    const bubble = voice.bubble;
+    if (!audio || !bubble) return;
+    const p = voiceParts(bubble);
+    if (!p) return;
+    // Recorded WebM can report duration Infinity; the stored length is the fallback.
+    const known = (Number(bubble.dataset.durationMs) || 0) / 1000;
+    const total = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : known;
+    const cur = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+    const ratio = total > 0 ? Math.min(1, Math.max(0, cur / total)) : 0;
+    p.fill.style.transform = `scaleX(${ratio})`;
+    p.time.textContent = fmtStamp(cur * 1000, { floor: true });
+    voice.raf = requestAnimationFrame(paintVoiceProgress);
+  }
+
+  function startVoiceProgress() {
+    cancelAnimationFrame(voice.raf);
+    voice.raf = requestAnimationFrame(paintVoiceProgress);
+  }
+
+  function toggleVoiceNote(bubble) {
+    if (!bubble) return;
+    const src = bubble.dataset.voiceSrc;
+    if (!src) return;
+    // Same bubble: play/pause.
+    if (voice.bubble === bubble && voice.audio) {
+      const audio = voice.audio;
+      if (audio.paused) {
+        bubble.classList.add('is-playing');
+        setVoiceToggle(bubble, true);
+        audio.play().then(() => { if (voice.audio === audio) startVoiceProgress(); }, () => { if (voice.audio === audio) stopVoicePlayback(); });
+      } else {
+        audio.pause();
+        cancelAnimationFrame(voice.raf);
+        bubble.classList.remove('is-playing');
+        setVoiceToggle(bubble, false);
+      }
+      return;
+    }
+    stopVoicePlayback();
+    const audio = new Audio(src);
+    audio.preload = 'auto';
+    voice.audio = audio;
+    voice.bubble = bubble;
+    audio.onended = () => { if (voice.audio === audio) stopVoicePlayback(); };
+    audio.onerror = () => {
+      if (voice.audio !== audio) return;
+      stopVoicePlayback();
+      toast("That voice note couldn't play. Try sending it again?", 'error');
+    };
+    bubble.classList.add('is-playing');
+    setVoiceToggle(bubble, true);
+    audio.play().then(() => { if (voice.audio === audio) startVoiceProgress(); }, () => { if (voice.audio === audio) stopVoicePlayback(); });
   }
 
   function renderMessages() {
@@ -1766,6 +1972,507 @@
   }
 
   // -------------------------------------------------------------------------
+  // 5-second video clips + voice notes (cloud mode only: the relay has no uploads)
+  // -------------------------------------------------------------------------
+
+  function supportsClips() {
+    return !!(
+      transport && typeof transport.sendVideo === 'function' && typeof transport.sendAudio === 'function' &&
+      navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function' &&
+      typeof window.MediaRecorder === 'function' && typeof window.Blob === 'function'
+    );
+  }
+
+  function baseMime(value) { return String(value || '').split(';')[0].trim().toLowerCase(); }
+
+  function pickRecorderMime(candidates) {
+    for (const type of candidates) {
+      try { if (MediaRecorder.isTypeSupported(type)) return type; } catch { /* keep looking */ }
+    }
+    return '';
+  }
+
+  function mediaErrorText(err, what) {
+    const name = (err && err.name) || '';
+    if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
+      return what === 'camera'
+        ? 'Camera and microphone permission was blocked. Allow them for this site in your browser, then try again.'
+        : 'Microphone permission was blocked. Allow it for this site in your browser, then try again.';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return what === 'camera' ? 'No camera found on this device.' : 'No microphone found on this device.';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return what === 'camera' ? 'Your camera is busy in another app. Close it and try again.' : 'Your microphone is busy in another app. Close it and try again.';
+    }
+    return what === 'camera' ? "Couldn't start the camera. Try again?" : "Couldn't start the microphone. Try again?";
+  }
+
+  /** Object URLs used by clip/voice bubbles live until the chat is torn down (or the clip is acked). */
+  function trackClipUrl(url) {
+    if (url && !state.localClipUrls.includes(url)) state.localClipUrls.push(url);
+    return url;
+  }
+
+  function untrackClipUrl(url) {
+    const i = state.localClipUrls.indexOf(url);
+    if (i >= 0) state.localClipUrls.splice(i, 1);
+    if (url) { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }
+  }
+
+  function revokeClipUrls() {
+    for (const url of state.localClipUrls) { try { URL.revokeObjectURL(url); } catch { /* ignore */ } }
+    state.localClipUrls = [];
+  }
+
+  function modalOpenClassSync() {
+    if ($$('.modal-layer:not([hidden])').length === 0 && els.clipLayer.hidden) document.body.classList.remove('modal-open');
+  }
+
+  // ---- video clips ----
+
+  function resetVideoNoteUi() {
+    els.clipLive.hidden = false;
+    els.clipLive.classList.add('is-mirror');
+    els.clipResult.hidden = true;
+    els.clipResult.onloadedmetadata = null;
+    els.clipResult.removeAttribute('src');
+    try { els.clipResult.load(); } catch { /* ignore */ }
+    els.clipStage.classList.remove('is-portrait');
+    els.clipStage.dataset.phase = 'starting';
+    els.clipTimer.hidden = true;
+    els.clipTimer.classList.remove('is-rec');
+    els.clipTimer.innerHTML = '0:00 <span>/ 0:05</span>';
+    els.clipCaption.hidden = true;
+    els.clipCaption.value = '';
+    els.clipRetake.hidden = true;
+    els.clipRetake.disabled = false;
+    els.clipRecord.hidden = true;
+    els.clipRecord.disabled = false;
+    els.clipRecord.classList.remove('is-stop');
+    els.clipRecord.textContent = 'Record';
+    els.clipSend.hidden = true;
+    els.clipSend.disabled = false;
+    els.clipStatus.textContent = 'Starting camera…';
+  }
+
+  function openVideoRecorder() {
+    if (!supportsClips()) { toast("Video clips aren't available here.", 'error'); return; }
+    if (state.videoNote) return;
+    stopVoiceRecording({ cancel: true });
+    closeGifSheet();
+    closeMenu();
+    hideLightbox();
+    resetVideoNoteUi();
+    const vn = {
+      phase: 'starting', stream: null, recorder: null, chunks: [], startedAt: 0, durationMs: 0, timer: 0,
+      mime: '', blob: null, previewUrl: '', width: 0, height: 0,
+    };
+    state.videoNote = vn;
+    els.clipLayer.hidden = false;
+    document.body.classList.add('modal-open');
+    els.clipCard.focus({ preventScroll: true });
+
+    navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 720 }, height: { ideal: 1280 } },
+      audio: true,
+    }).then((stream) => {
+      if (state.videoNote !== vn) { stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } }); return; }
+      vn.stream = stream;
+      vn.phase = 'ready';
+      els.clipLive.srcObject = stream;
+      const playing = els.clipLive.play();
+      if (playing && playing.catch) playing.catch(() => { /* the frame still shows */ });
+      // A portrait camera (most phones) gets a tall stage instead of the 4:3 default.
+      try {
+        const track = stream.getVideoTracks()[0];
+        const s = (track && track.getSettings && track.getSettings()) || {};
+        if (Number(s.height) > Number(s.width)) els.clipStage.classList.add('is-portrait');
+      } catch { /* keep the default stage */ }
+      els.clipStage.dataset.phase = 'ready';
+      els.clipRecord.hidden = false;
+      els.clipRecord.disabled = false;
+      els.clipStatus.textContent = 'Camera and mic are on. Tap Record — it stops by itself at 5 seconds.';
+    }).catch((err) => {
+      if (state.videoNote !== vn) return;
+      closeVideoRecorder();
+      toast(mediaErrorText(err, 'camera'), 'error');
+    });
+  }
+
+  function startVideoRecording() {
+    const vn = state.videoNote;
+    if (!vn || vn.phase !== 'ready' || !vn.stream) return;
+    const chosen = pickRecorderMime(RECORDER_VIDEO_TYPES);
+    const options = { videoBitsPerSecond: 2500000 };
+    if (chosen) options.mimeType = chosen;
+    let recorder;
+    try { recorder = new MediaRecorder(vn.stream, options); } catch { recorder = null; }
+    if (!recorder) {
+      try { recorder = new MediaRecorder(vn.stream); } catch { recorder = null; }
+    }
+    if (!recorder) { toast("This browser can't record video. Try Chrome, Edge or Safari.", 'error'); return; }
+    const base = baseMime(recorder.mimeType || chosen);
+    if (base !== 'video/mp4' && base !== 'video/webm' && base !== 'video/quicktime') {
+      toast("This browser records clips in a format Swarm can't take. Try Chrome, Edge or Safari.", 'error');
+      return;
+    }
+    vn.mime = base;
+    vn.recorder = recorder;
+    vn.chunks = [];
+    vn.durationMs = 0;
+    recorder.ondataavailable = (e) => { if (e.data && e.data.size) vn.chunks.push(e.data); };
+    recorder.onerror = () => { if (state.videoNote === vn) toast('Recording stopped unexpectedly. Try again?', 'error'); };
+    recorder.onstop = () => finishVideoRecording(vn);
+    try { recorder.start(250); } catch {
+      vn.recorder = null;
+      toast("Couldn't start recording. Try again?", 'error');
+      return;
+    }
+    vn.phase = 'recording';
+    vn.startedAt = performance.now();
+    els.clipStage.dataset.phase = 'recording';
+    els.clipTimer.hidden = false;
+    els.clipTimer.classList.add('is-rec');
+    els.clipTimer.innerHTML = '0:00 <span>/ 0:05</span>';
+    els.clipRecord.textContent = 'Stop';
+    els.clipRecord.classList.add('is-stop');
+    els.clipStatus.textContent = 'Recording… it stops by itself at 5 seconds. Tap Stop to finish early.';
+    clearInterval(vn.timer);
+    vn.timer = setInterval(() => {
+      if (state.videoNote !== vn || vn.phase !== 'recording') return;
+      const elapsed = performance.now() - vn.startedAt;
+      els.clipTimer.innerHTML = `${fmtStamp(elapsed, { floor: true })} <span>/ 0:05</span>`;
+      if (elapsed >= VIDEO_CAP_MS) stopVideoRecording();
+    }, 100);
+  }
+
+  function stopVideoRecording() {
+    const vn = state.videoNote;
+    if (!vn || vn.phase !== 'recording') return;
+    vn.durationMs = Math.round(performance.now() - vn.startedAt);
+    vn.phase = 'stopping';
+    clearInterval(vn.timer);
+    vn.timer = 0;
+    els.clipRecord.hidden = true;
+    els.clipRecord.classList.remove('is-stop');
+    els.clipRecord.textContent = 'Record';
+    els.clipTimer.classList.remove('is-rec');
+    els.clipStatus.textContent = 'Finishing the clip…';
+    const rec = vn.recorder;
+    try {
+      if (rec && rec.state !== 'inactive') rec.stop(); else finishVideoRecording(vn);
+    } catch { finishVideoRecording(vn); }
+  }
+
+  /** Back to the live camera (after a too-long / too-short / empty take, or Retake). */
+  function resetVideoToReady(vn) {
+    if (state.videoNote !== vn) return;
+    clearInterval(vn.timer);
+    vn.timer = 0;
+    vn.recorder = null;
+    vn.chunks = [];
+    vn.blob = null;
+    vn.durationMs = 0;
+    if (vn.previewUrl) { try { URL.revokeObjectURL(vn.previewUrl); } catch { /* ignore */ } vn.previewUrl = ''; }
+    vn.phase = vn.stream ? 'ready' : 'starting';
+    els.clipResult.onloadedmetadata = null;
+    try { els.clipResult.pause(); } catch { /* ignore */ }
+    els.clipResult.hidden = true;
+    els.clipResult.removeAttribute('src');
+    try { els.clipResult.load(); } catch { /* ignore */ }
+    els.clipLive.hidden = false;
+    els.clipStage.dataset.phase = vn.phase;
+    els.clipTimer.hidden = true;
+    els.clipTimer.classList.remove('is-rec');
+    els.clipTimer.innerHTML = '0:00 <span>/ 0:05</span>';
+    els.clipCaption.hidden = true;
+    els.clipCaption.value = '';
+    els.clipRetake.hidden = true;
+    els.clipSend.hidden = true;
+    els.clipSend.disabled = false;
+    els.clipRecord.hidden = !vn.stream;
+    els.clipRecord.disabled = !vn.stream;
+    els.clipRecord.classList.remove('is-stop');
+    els.clipRecord.textContent = 'Record';
+    els.clipStatus.textContent = vn.stream
+      ? 'Tap Record — it stops by itself at 5 seconds.'
+      : 'Camera is off. Close this and try again.';
+  }
+
+  function finishVideoRecording(vn) {
+    if (state.videoNote !== vn) return; // the recorder was closed while it was finishing
+    clearInterval(vn.timer);
+    vn.timer = 0;
+    vn.recorder = null;
+    const chunks = vn.chunks;
+    vn.chunks = [];
+    const blob = new Blob(chunks, { type: vn.mime });
+    if (!blob.size) { toast("That clip came out empty. Try recording again?", 'error'); resetVideoToReady(vn); return; }
+    if (vn.durationMs < VIDEO_MIN_MS) { toast('That was too quick. Hold on for at least half a second.', 'error'); resetVideoToReady(vn); return; }
+    if (vn.durationMs > VIDEO_SERVER_MAX_MS) { toast('That clip ran a little long. Record it again?', 'error'); resetVideoToReady(vn); return; }
+    if (blob.size > 16 * 1024 * 1024) { toast('That clip came out too big to send. Try recording again?', 'error'); resetVideoToReady(vn); return; }
+
+    if (vn.previewUrl) { try { URL.revokeObjectURL(vn.previewUrl); } catch { /* ignore */ } }
+    vn.blob = blob;
+    vn.previewUrl = URL.createObjectURL(blob);
+    vn.width = 0;
+    vn.height = 0;
+    vn.phase = 'preview';
+    els.clipLive.hidden = true;
+    els.clipResult.hidden = false;
+    els.clipResult.onloadedmetadata = () => {
+      if (state.videoNote !== vn) return;
+      vn.width = els.clipResult.videoWidth || 0;
+      vn.height = els.clipResult.videoHeight || 0;
+      if (vn.width && vn.height) els.clipStage.classList.toggle('is-portrait', vn.height > vn.width);
+    };
+    els.clipResult.src = vn.previewUrl;
+    els.clipResult.controls = true;
+    els.clipResult.load();
+    const playing = els.clipResult.play();
+    if (playing && playing.catch) playing.catch(() => { /* user can press play */ });
+    els.clipTimer.hidden = true;
+    els.clipStage.dataset.phase = 'preview';
+    els.clipStatus.textContent = 'Nice. Send it, add a caption first, or retake it.';
+    els.clipCaption.hidden = false;
+    els.clipRecord.hidden = true;
+    els.clipRetake.hidden = false;
+    els.clipSend.hidden = false;
+    els.clipSend.disabled = false;
+    els.clipRetake.disabled = false;
+  }
+
+  function retakeVideo() {
+    const vn = state.videoNote;
+    if (!vn || vn.phase !== 'preview') return;
+    resetVideoToReady(vn);
+  }
+
+  function closeVideoRecorder() {
+    const vn = state.videoNote;
+    state.videoNote = null;
+    clearInterval(vn && vn.timer);
+    if (vn) {
+      const rec = vn.recorder;
+      vn.recorder = null;
+      if (rec) {
+        rec.ondataavailable = null;
+        rec.onstop = null;
+        rec.onerror = null;
+        try { if (rec.state !== 'inactive') rec.stop(); } catch { /* already stopped */ }
+      }
+      if (vn.stream) {
+        vn.stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
+        vn.stream = null;
+      }
+      if (vn.previewUrl) { try { URL.revokeObjectURL(vn.previewUrl); } catch { /* ignore */ } vn.previewUrl = ''; }
+    }
+    els.clipResult.onloadedmetadata = null;
+    try { els.clipResult.pause(); } catch { /* ignore */ }
+    els.clipResult.removeAttribute('src');
+    try { els.clipResult.load(); } catch { /* ignore */ }
+    els.clipLive.srcObject = null;
+    els.clipLayer.hidden = true;
+    modalOpenClassSync();
+  }
+
+  function sendVideoMessage(clip) {
+    if (!canSendNow()) return false;
+    const clientId = randomId();
+    const localUrl = trackClipUrl(clip.localUrl);
+    const optimistic = optimisticMessage(clientId, {
+      type: 'video', url: localUrl, localUrl,
+      width: clip.width || 0, height: clip.height || 0, mime: clip.mime, name: clip.name,
+      durationMs: clip.durationMs, text: clip.caption || '',
+    });
+    upsertMessage(optimistic);
+    appendMessageToDom(optimistic);
+    renderTypingRow();
+    scrollToBottom(true);
+    updateEmptyToMessages();
+    stopTyping(true);
+    transport.sendVideo(state.session.code, clip, clientId).then(
+      (ack) => { receiveMessage(ack.message); untrackClipUrl(localUrl); },
+      (err) => afterSendFailed(clientId, err, 'That clip did not send. Try again?'),
+    );
+    return true;
+  }
+
+  function submitVideoNote() {
+    const vn = state.videoNote;
+    if (!vn || vn.phase !== 'preview' || !vn.blob) return;
+    if (!canSendNow()) return;
+    const ext = vn.mime === 'video/mp4' ? 'mp4' : vn.mime === 'video/quicktime' ? 'mov' : 'webm';
+    const clip = {
+      blob: vn.blob, mime: vn.mime, name: `swarm-clip.${ext}`, durationMs: vn.durationMs,
+      width: vn.width, height: vn.height, caption: els.clipCaption.value.trim().slice(0, CLIP_CAPTION_MAX),
+      localUrl: URL.createObjectURL(vn.blob),
+    };
+    closeVideoRecorder();
+    sendVideoMessage(clip);
+  }
+
+  // ---- voice notes ----
+
+  function resetVoiceUi() {
+    els.recBar.hidden = true;
+    els.recBar.classList.remove('is-sending');
+    els.composerWrap.classList.remove('is-recording');
+    els.composer.hidden = false;
+    els.micBtn.setAttribute('aria-pressed', 'false');
+    els.recSend.disabled = false;
+    els.recCancel.disabled = false;
+    els.recHint.textContent = 'recording… tap the tick to send';
+    els.recTime.innerHTML = '0:00 <small>/ 1:00</small>';
+    updateComposerState();
+  }
+
+  function startVoiceRecording() {
+    if (!supportsClips() || state.voiceNote) return;
+    if (els.clipLayer && !els.clipLayer.hidden) return;
+    if (!canSendNow()) return;
+    const vn = { phase: 'starting', stream: null, recorder: null, chunks: [], startedAt: 0, timer: 0, mime: '' };
+    state.voiceNote = vn;
+    els.micBtn.setAttribute('aria-pressed', 'true');
+    els.recBar.hidden = false;
+    els.recBar.classList.remove('is-sending');
+    els.composer.hidden = true;
+    els.composerWrap.classList.add('is-recording');
+    els.recTime.innerHTML = '0:00 <small>/ 1:00</small>';
+    els.recHint.textContent = 'starting the mic…';
+    closeGifSheet();
+    stopTyping(true);
+
+    navigator.mediaDevices.getUserMedia({ audio: true }).then((stream) => {
+      if (state.voiceNote !== vn) { stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } }); return; }
+      const chosen = pickRecorderMime(RECORDER_AUDIO_TYPES);
+      const options = { audioBitsPerSecond: 64000 };
+      if (chosen) options.mimeType = chosen;
+      let recorder;
+      try { recorder = new MediaRecorder(stream, options); } catch { recorder = null; }
+      if (!recorder) { try { recorder = new MediaRecorder(stream); } catch { recorder = null; } }
+      const base = recorder ? baseMime(recorder.mimeType || chosen) : '';
+      if (!recorder || !base || !/^(audio\/webm|audio\/mp4|audio\/m4a|audio\/x-m4a|audio\/aac|audio\/mpeg|audio\/ogg)$/.test(base)) {
+        stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
+        state.voiceNote = null;
+        resetVoiceUi();
+        toast("This browser can't record a voice-note format Swarm takes. Try Chrome, Edge or Safari.", 'error');
+        return;
+      }
+      vn.stream = stream;
+      vn.recorder = recorder;
+      vn.mime = base;
+      vn.chunks = [];
+      recorder.ondataavailable = (e) => { if (e.data && e.data.size) vn.chunks.push(e.data); };
+      recorder.onerror = () => {
+        if (state.voiceNote !== vn) return;
+        state.voiceNote = null;
+        if (vn.stream) vn.stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
+        resetVoiceUi();
+        toast('Recording stopped unexpectedly. Try again?', 'error');
+      };
+      recorder.onstop = () => finishVoiceRecording(vn);
+      try { recorder.start(250); } catch {
+        state.voiceNote = null;
+        stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
+        resetVoiceUi();
+        toast("Couldn't start recording. Try again?", 'error');
+        return;
+      }
+      vn.phase = 'recording';
+      vn.startedAt = performance.now();
+      els.recHint.textContent = 'recording… tap the tick to send';
+      clearInterval(vn.timer);
+      vn.timer = setInterval(() => {
+        if (state.voiceNote !== vn || vn.phase !== 'recording') return;
+        const elapsed = performance.now() - vn.startedAt;
+        els.recTime.innerHTML = `${fmtStamp(elapsed, { floor: true })} <small>/ 1:00</small>`;
+        if (elapsed >= VOICE_CAP_MS) stopVoiceRecording();
+      }, 100);
+    }).catch((err) => {
+      if (state.voiceNote !== vn) return;
+      state.voiceNote = null;
+      resetVoiceUi();
+      toast(mediaErrorText(err, 'mic'), 'error');
+    });
+  }
+
+  /** Stops the recorder; the note is sent when it finishes unless cancel is set. */
+  function stopVoiceRecording({ cancel = false } = {}) {
+    const vn = state.voiceNote;
+    if (!vn) return;
+    if (vn.phase === 'stopping' || vn.phase === 'sending') return;
+    if (cancel) {
+      state.voiceNote = null;
+      clearInterval(vn.timer);
+      vn.timer = 0;
+      const rec = vn.recorder;
+      vn.recorder = null;
+      if (rec) {
+        rec.ondataavailable = null;
+        rec.onstop = null;
+        rec.onerror = null;
+        try { if (rec.state !== 'inactive') rec.stop(); } catch { /* already stopped */ }
+      }
+      if (vn.stream) vn.stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
+      vn.stream = null;
+      resetVoiceUi();
+      return;
+    }
+    if (vn.phase !== 'recording') return;
+    vn.durationMs = Math.min(VOICE_CAP_MS, Math.round(performance.now() - vn.startedAt));
+    vn.phase = 'stopping';
+    clearInterval(vn.timer);
+    vn.timer = 0;
+    els.recTime.innerHTML = `${fmtStamp(vn.durationMs, { floor: true })} <small>/ 1:00</small>`;
+    els.recHint.textContent = 'sending…';
+    els.recSend.disabled = true;
+    els.recCancel.disabled = true;
+    els.recBar.classList.add('is-sending');
+    const rec = vn.recorder;
+    try {
+      if (rec && rec.state !== 'inactive') rec.stop(); else finishVoiceRecording(vn);
+    } catch { finishVoiceRecording(vn); }
+  }
+
+  function finishVoiceRecording(vn) {
+    if (state.voiceNote !== vn) return;
+    vn.recorder = null;
+    const chunks = vn.chunks;
+    vn.chunks = [];
+    if (vn.stream) {
+      vn.stream.getTracks().forEach((t) => { try { t.stop(); } catch { /* ignore */ } });
+      vn.stream = null;
+    }
+    const blob = new Blob(chunks, { type: vn.mime });
+    state.voiceNote = null;
+    resetVoiceUi();
+    if (!blob.size) { toast("That voice note came out empty. Try recording again?", 'error'); return; }
+    if (vn.durationMs < 300) { toast('That was too quick. Hold the mic a little longer.', 'error'); return; }
+    if (vn.durationMs > VOICE_CAP_MS) { toast('Voice notes can be at most 60 seconds. Send it a little shorter?', 'error'); return; }
+    sendVoiceMessage(blob, vn.mime, vn.durationMs);
+  }
+
+  function sendVoiceMessage(blob, mime, durationMs) {
+    if (!canSendNow()) return;
+    const clientId = randomId();
+    const localUrl = trackClipUrl(URL.createObjectURL(blob));
+    const optimistic = optimisticMessage(clientId, {
+      type: 'audio', url: localUrl, localUrl, mime, name: 'voice note', durationMs, text: '',
+    });
+    upsertMessage(optimistic);
+    appendMessageToDom(optimistic);
+    renderTypingRow();
+    scrollToBottom(true);
+    updateEmptyToMessages();
+    transport.sendAudio(state.session.code, { blob, mime, durationMs }, clientId).then(
+      (ack) => receiveMessage(ack.message),
+      (err) => afterSendFailed(clientId, err, 'That voice note did not send. Try again?'),
+    );
+  }
+
+  // -------------------------------------------------------------------------
   // Composer
   // -------------------------------------------------------------------------
 
@@ -1780,8 +2487,16 @@
   function updateComposerState() {
     const hasText = els.input.value.trim().length > 0;
     const hasAttachment = !!state.pendingAttachment;
-    els.sendBtn.disabled = !(hasText || hasAttachment);
+    const canSendSomething = hasText || hasAttachment;
+    els.sendBtn.disabled = !canSendSomething;
     els.sendBtn.setAttribute('aria-label', hasAttachment ? 'Send attachment' : 'Send message');
+    // Where clips are available, the mic takes the send button's spot while there is nothing to send.
+    const clips = supportsClips();
+    if (els.micBtn) {
+      els.micBtn.hidden = !clips || canSendSomething;
+      els.micBtn.setAttribute('aria-pressed', state.voiceNote ? 'true' : 'false');
+    }
+    if (els.sendBtn) els.sendBtn.hidden = clips && !canSendSomething;
   }
 
   function resetComposer() {
@@ -1969,6 +2684,28 @@
   });
 
   els.attachRemove.addEventListener('click', () => clearAttachment());
+
+  // 5-second video clips + voice notes
+  els.videoBtn.addEventListener('click', () => { if (els.clipLayer.hidden) openVideoRecorder(); });
+  els.clipClose.addEventListener('click', closeVideoRecorder);
+  els.clipBackdrop.addEventListener('click', closeVideoRecorder);
+  els.clipRecord.addEventListener('click', () => {
+    const vn = state.videoNote;
+    if (!vn) return;
+    if (vn.phase === 'ready') startVideoRecording();
+    else if (vn.phase === 'recording') stopVideoRecording();
+  });
+  els.clipRetake.addEventListener('click', retakeVideo);
+  els.clipSend.addEventListener('click', submitVideoNote);
+  els.clipCaption.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); submitVideoNote(); }
+  });
+
+  els.micBtn.addEventListener('click', () => {
+    if (state.voiceNote) stopVoiceRecording(); else startVoiceRecording();
+  });
+  els.recSend.addEventListener('click', () => stopVoiceRecording());
+  els.recCancel.addEventListener('click', () => stopVoiceRecording({ cancel: true }));
 
   function sendTypingState() {
     const hasText = els.input.value.trim().length > 0;
@@ -2205,10 +2942,16 @@
       if (action === 'open-photo') { els.photoInput.click(); return; }
       if (action === 'copy-invite') { doCopyInvite(); return; }
       if (action === 'share-invite') { shareInvite(); return; }
+      if (action === 'voice-toggle') {
+        const bubble = actionEl.closest('.bubble-voice');
+        if (bubble) toggleVoiceNote(bubble);
+        return;
+      }
       if (action === 'open-media') {
         const row = actionEl.closest('.msg-row');
         const message = row && state.messages.find((m) => m.id === row.dataset.id);
-        if (message) openLightbox(message);
+        // Only photos and GIFs open in the lightbox; clips and voice notes stay in the chat.
+        if (message && isImageMessage(message)) openLightbox(message);
         return;
       }
     }
@@ -2223,6 +2966,8 @@
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (!els.lightbox.hidden) { hideLightbox(); return; }
+    if (!els.clipLayer.hidden) { closeVideoRecorder(); return; }
+    if (state.voiceNote) { stopVoiceRecording({ cancel: true }); return; }
     if (!els.gifLayer.hidden) { closeGifSheet(); els.gifBtn.focus(); return; }
     if ($$('.modal-layer:not([hidden])').length) { closeAllModals(); return; }
     if (!els.menuPop.hidden) { closeMenu(); els.menuBtn.focus(); }
@@ -2436,6 +3181,11 @@
     transport = MODE === 'cloud' ? window.SwarmCloudTransport(CLOUD_CONFIG) : relayTransport;
     // Duo / Group choice only exists in cloud mode; the relay keeps making private duos.
     if (MODE === 'cloud' && els.kindPicker) show(els.kindPicker);
+    // Clip + voice buttons only where the transport can upload them (cloud mode) and the browser can record.
+    if (supportsClips()) {
+      show(els.videoBtn);
+      updateComposerState();
+    }
     setTab('create');
     renderGifGrid();
     loadGifCatalog().then(() => { if (!els.gifLayer.hidden) renderGifGrid(); });

@@ -19,8 +19,26 @@
   const REQUEST_TIMEOUT_MS = 30000;
   const UPLOAD_TIMEOUT_MS = 90000;
   const MAX_UPLOAD = 8 * 1024 * 1024;
+  const MAX_CLIP_UPLOAD = 16 * 1024 * 1024; // 5-second clips and voice notes
   const RECONNECT_DELAYS_MS = [600, 1500, 3000, 6000, 10000];
   const IMAGE_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif' };
+  const VIDEO_EXT = { 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov' };
+  const AUDIO_EXT = {
+    'audio/webm': 'webm', 'audio/mp4': 'm4a', 'audio/m4a': 'm4a', 'audio/x-m4a': 'm4a',
+    'audio/aac': 'aac', 'audio/mpeg': 'mp3', 'audio/ogg': 'ogg',
+  };
+
+  /** "audio/webm;codecs=opus" -> "audio/webm" (the server stores plain types). */
+  function baseMime(value) {
+    return String(value || '').split(';')[0].trim().toLowerCase();
+  }
+
+  /** Whole milliseconds in [0, max]; 0 when missing or not a number. */
+  function clipLength(value, max) {
+    const n = Number(value);
+    if (!isFinite(n) || n <= 0) return 0;
+    return Math.min(max, Math.round(n));
+  }
 
   function cloudError(message, status = 0) {
     const e = new Error(message);
@@ -395,6 +413,60 @@
           name: attachment.name || 'photo', text: caption || '', clientId,
         },
       }), 20000, 'That upload took too long. Try again?');
+      return finishAck(ack);
+    }
+
+    /**
+     * Uploads a recorded 5-second video clip and sends it as a "video" message.
+     * clip: { blob, mime, name, durationMs, width, height, caption }. Recorded clips only — no gallery picks.
+     */
+    async function sendVideo(code, clip, clientId) {
+      const mime = baseMime(clip && clip.mime);
+      const ext = VIDEO_EXT[mime];
+      if (!ext) throw cloudError('Send a clip as MP4, WebM or MOV.', 400);
+      const blob = clip && clip.blob instanceof Blob ? clip.blob : null;
+      if (!blob || !blob.size) throw cloudError("That clip came out empty. Record it again?", 400);
+      if (blob.size > MAX_CLIP_UPLOAD) throw cloudError('That clip is over 16 MB. Try recording a shorter one.', 413);
+      const durationMs = clipLength(clip.durationMs, 5500);
+      if (durationMs <= 0) throw cloudError("That clip is missing its length. Record it again?", 400);
+      const fileName = `${code.toLowerCase()}-${randomId()}.${ext}`;
+      const path = `${code}/${fileName}`;
+      await withTimeout(uploadMedia(path, blob, mime), UPLOAD_TIMEOUT_MS + 5000, 'That clip took too long to upload. Try again?');
+      const ack = await withTimeout(rpc('swarm_send_message', {
+        p_code: code,
+        p_payload: {
+          type: 'video', url: `storage/v1/object/public/media/${path}`, mime,
+          width: Math.max(0, Math.round(Number(clip.width) || 0)),
+          height: Math.max(0, Math.round(Number(clip.height) || 0)),
+          durationMs, name: clip.name || 'video clip', text: clip.caption || '', clientId,
+        },
+      }), 20000, 'That clip took too long to send. Try again?');
+      return finishAck(ack);
+    }
+
+    /**
+     * Uploads a recorded voice note and sends it as an "audio" message.
+     * note: { blob, mime, durationMs }. No caption: the bubble is just the recording and its length.
+     */
+    async function sendAudio(code, note, clientId) {
+      const mime = baseMime(note && note.mime);
+      const ext = AUDIO_EXT[mime];
+      if (!ext) throw cloudError('Voice notes are not supported in this browser.', 400);
+      const blob = note && note.blob instanceof Blob ? note.blob : null;
+      if (!blob || !blob.size) throw cloudError("That voice note came out empty. Record it again?", 400);
+      if (blob.size > MAX_CLIP_UPLOAD) throw cloudError('That voice note is over 16 MB. Try a shorter one.', 413);
+      const durationMs = clipLength(note.durationMs, 60000);
+      if (durationMs <= 0) throw cloudError("That voice note is missing its length. Record it again?", 400);
+      const fileName = `${code.toLowerCase()}-${randomId()}.${ext}`;
+      const path = `${code}/${fileName}`;
+      await withTimeout(uploadMedia(path, blob, mime), UPLOAD_TIMEOUT_MS + 5000, 'That voice note took too long to upload. Try again?');
+      const ack = await withTimeout(rpc('swarm_send_message', {
+        p_code: code,
+        p_payload: {
+          type: 'audio', url: `storage/v1/object/public/media/${path}`, mime,
+          durationMs, name: 'voice note', clientId,
+        },
+      }), 20000, 'That voice note took too long to send. Try again?');
       return finishAck(ack);
     }
 
@@ -872,6 +944,8 @@
       sendText,
       sendGif,
       sendImage,
+      sendVideo,
+      sendAudio,
       connect,
       disconnect,
       emitTyping,

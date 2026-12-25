@@ -18,7 +18,7 @@
   </script>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>swarm — private chat for two or up to twelve</title>
-  <meta name="description" content="Swarm is a private chat for two — or a group of up to twelve. Texts, pics and reaction GIFs for your favorite person or your whole crew. No feed, no followers.">
+  <meta name="description" content="Swarm is a private chat for two — or a group of up to twelve. Texts, pics, 5-second video clips, voice notes and reaction GIFs for your favorite person or your whole crew. No feed, no followers.">
   <meta name="theme-color" content="#E1FF3D">
   <meta name="color-scheme" content="light">
   <meta name="mobile-web-app-capable" content="yes">
@@ -196,7 +196,7 @@
 
   <footer class="site-footer">
     <span>made for two. or twelve. no notes.</span>
-    <span class="footer-meta">🐝 swarm · texts, pics &amp; reaction GIFs</span>
+    <span class="footer-meta">🐝 swarm · texts, pics, 5-sec clips &amp; voice notes</span>
   </footer>
 </div>
 
@@ -294,7 +294,18 @@
         <button type="button" class="jump-btn" id="jump-btn" hidden>New message <span aria-hidden="true">↓</span></button>
       </div>
 
-      <div class="composer-wrap">
+      <div class="composer-wrap" id="composer-wrap">
+        <div class="rec-bar" id="rec-bar" hidden role="group" aria-label="Recording a voice note">
+          <button type="button" class="icon-btn rec-cancel" id="rec-cancel" aria-label="Cancel voice note">
+            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+          </button>
+          <span class="rec-dot" aria-hidden="true"></span>
+          <span class="rec-time" id="rec-time">0:00 <small>/ 1:00</small></span>
+          <span class="rec-hint" id="rec-hint">recording… tap the tick to send</span>
+          <button type="button" class="rec-send" id="rec-send" aria-label="Stop and send voice note" title="Stop and send">
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4.5 12.5 9.5 17.5 19.5 6.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </div>
         <div class="attach-tray" id="attach-tray" hidden>
           <div class="attach-thumb"><img id="attach-thumb-img" alt="Selected attachment preview"></div>
           <div class="attach-meta">
@@ -311,9 +322,15 @@
           <button type="button" class="round-btn" id="attach-btn" aria-label="Send a photo or GIF from your phone" title="Send a photo">
             <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="4" fill="none" stroke="currentColor" stroke-width="2.1"/><circle cx="8.6" cy="9.4" r="1.7" fill="currentColor"/><path d="M4.5 17.2 9.4 12l3.3 3.2 2.4-2.3 4.4 4.3" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
+          <button type="button" class="round-btn" id="video-btn" aria-label="Record a 5-second video clip" title="5-second video clip" hidden>
+            <svg viewBox="0 0 24 24" width="23" height="23" aria-hidden="true"><rect x="2.5" y="6" width="13" height="12" rx="3.2" fill="none" stroke="currentColor" stroke-width="2.1"/><path d="M15.5 10.4 21.5 7v10l-6-3.4" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"/></svg>
+          </button>
           <label class="sr-only" for="composer-input">Message</label>
           <textarea id="composer-input" class="composer-input" rows="1" maxlength="4000" placeholder="Message your person…" enterkeyhint="send"></textarea>
           <button type="button" class="gif-btn" id="gif-btn" aria-label="Open reaction GIFs" aria-expanded="false" title="Reaction GIFs">GIF</button>
+          <button type="button" class="round-btn mic-btn" id="mic-btn" aria-label="Record a voice note" aria-pressed="false" title="Voice note" hidden>
+            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11.5" rx="3" fill="none" stroke="currentColor" stroke-width="2.1"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M8.5 21.5h7" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/></svg>
+          </button>
           <button type="submit" class="send-btn" id="send-btn" aria-label="Send message" disabled>
             <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
@@ -375,6 +392,36 @@
       </div>
     </div>
   </div>
+</div>
+
+<!-- 5-second video recorder -->
+<div class="clip-layer" id="clip-layer" hidden>
+  <div class="clip-backdrop" id="clip-backdrop"></div>
+  <section class="clip-card" id="clip-card" role="dialog" aria-modal="true" aria-labelledby="clip-title" tabindex="-1">
+    <header class="clip-head">
+      <div>
+        <p class="clip-kicker">5-second clip</p>
+        <h2 id="clip-title">say it with video.</h2>
+      </div>
+      <button type="button" class="icon-btn" id="clip-close" aria-label="Close camera">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+      </button>
+    </header>
+    <div class="clip-stage" id="clip-stage">
+      <video id="clip-live" class="clip-video" autoplay playsinline muted></video>
+      <video id="clip-result" class="clip-video" playsinline controls hidden></video>
+      <div class="clip-timer" id="clip-timer" hidden>0:00 <span>/ 0:05</span></div>
+    </div>
+    <p class="clip-status" id="clip-status" aria-live="polite">Starting camera…</p>
+    <label class="sr-only" for="clip-caption">Caption (optional)</label>
+    <input type="text" class="clip-caption" id="clip-caption" maxlength="400" placeholder="Add a caption (optional)" autocomplete="off" hidden>
+    <div class="clip-actions">
+      <button type="button" class="btn btn-cream btn-sm" id="clip-retake" hidden>Retake</button>
+      <button type="button" class="btn btn-ink clip-record" id="clip-record" hidden>Record</button>
+      <button type="button" class="btn btn-acid" id="clip-send" hidden>Send clip</button>
+    </div>
+    <p class="clip-note">Recordings only. It stops by itself at 5 seconds.</p>
+  </section>
 </div>
 
 <!-- Lightbox -->
