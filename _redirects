@@ -1,0 +1,3 @@
+# Netlify / Cloudflare Pages rewrite rule: invite links look like /j/ABC123 and load the app.
+# (Plain static hosts like GitHub Pages ignore this file; the app then shares ?j=ABC123 links.)
+/j/*  /index.html  200
