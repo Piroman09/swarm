@@ -108,6 +108,7 @@
     menuPop: $('#menu-pop'),
     menuCopy: $('#menu-copy'),
     menuQr: $('#menu-qr'),
+    menuNotify: $('#menu-notify'),
     menuDownload: $('#menu-download-apk'),
     menuNew: $('#menu-new'),
     menuVault: $('#menu-vault'),
@@ -724,6 +725,7 @@
   async function enterChat(payload) {
     // payload: { room, member, token } — from create/join, a resume, or the transport.
     const seq = ++state.enterSeq;
+    clearUnseen();
     // Leaving another swarm? Its vault entry gets a fresh snapshot before we swap it out.
     if (state.room && state.member && state.session && state.session.code !== payload.room.code) {
       rememberSwarm(vaultFromState());
@@ -932,6 +934,7 @@
     if (transport) transport.disconnect();
     state.connected = false;
     state.socket = null;
+    clearUnseen();
     clearIncomingTyping();
     stopTyping(true);
     revokeClipUrls();
@@ -1827,6 +1830,204 @@
     return { isNew: true, index: state.messages.length - 1 };
   }
 
+  // -------------------------------------------------------------------------
+  // New-message notifications
+  //
+  // While this page is hidden (another tab, minimised window) or its window is not the focused
+  // one, a message from someone else shows a system notification, plays a soft chime when no
+  // notification could be shown, and counts up in the tab title. Coming back to the tab clears
+  // the count. Notifications arrive while Swarm is open in a tab; a closed tab needs web push,
+  // which this server-less setup does not have.
+  // -------------------------------------------------------------------------
+
+  const BASE_TITLE = document.title;
+  const NOTIFICATION_PREVIEW_MAX = 140;
+  const notifyState = { unseen: 0, chimeCtx: null };
+  const notifyBatch = { count: 0, last: null, timer: null };
+
+  /** True while the page is hidden (another tab, minimised) or its window is not the focused one. */
+  function pageAway() {
+    return document.hidden || !document.hasFocus();
+  }
+
+  /** Collapses whitespace to single spaces and clips to `max` characters (with an ellipsis). */
+  function flatText(raw, max) {
+    const flat = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (flat.length <= max) return flat;
+    return `${flat.slice(0, max - 1).trimEnd()}…`;
+  }
+
+  /** One-line body for a notification: the text itself, or "📷 Photo", "🎬 Clip · 0:05", "🎤 Voice note · 0:12". */
+  function notificationPreview(message) {
+    const caption = message.text && message.text.trim() ? ` · ${flatText(message.text, 80)}` : '';
+    switch (message.type) {
+      case 'image': return `📷 Photo${caption}`;
+      case 'gif': return 'GIF';
+      case 'video': return `🎬 Clip · ${fmtStamp(message.durationMs)}${caption}`;
+      case 'audio': return `🎤 Voice note · ${fmtStamp(message.durationMs)}`;
+      default: return flatText(message.text, NOTIFICATION_PREVIEW_MAX) || 'New message';
+    }
+  }
+
+  /** Notification title: the sender in a duo, "Sender · room" in a group. */
+  function notificationTitle(message) {
+    const sender = memberById(message.userId);
+    const who = flatText(sender && sender.name, 60) || 'New message';
+    const roomName = flatText(state.room && state.room.name, 60);
+    return isGroup() && roomName ? `${who} · ${roomName}` : who;
+  }
+
+  function updateTitleBadge() {
+    document.title = notifyState.unseen > 0 ? `(${notifyState.unseen}) ${BASE_TITLE}` : BASE_TITLE;
+  }
+
+  /** Back at the tab: drop the title count. */
+  function clearUnseen() {
+    if (notifyState.unseen === 0) return;
+    notifyState.unseen = 0;
+    updateTitleBadge();
+  }
+
+  /** Soft two-note chime with WebAudio (no audio file to download). Silent if the browser blocks audio. */
+  function playChime() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!notifyState.chimeCtx) notifyState.chimeCtx = new Ctx();
+      const ctx = notifyState.chimeCtx;
+      if (ctx.state === 'suspended') { const p = ctx.resume(); if (p && p.catch) p.catch(() => {}); }
+      const now = ctx.currentTime;
+      [[880, 0], [1174.66, 0.12]].forEach(([freq, offset]) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, now + offset);
+        gain.gain.exponentialRampToValueAtTime(0.11, now + offset + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.22);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(now + offset);
+        osc.stop(now + offset + 0.24);
+      });
+    } catch { /* sound is a nice-to-have */ }
+  }
+
+  function legacySystemNotification(title, options) {
+    try {
+      if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+      const n = new Notification(title, options);
+      n.onclick = () => { try { window.focus(); n.close(); } catch { /* ignore */ } clearUnseen(); };
+      return true;
+    } catch { return false; }
+  }
+
+  /**
+   * Shows the system notification. Prefers the service worker (`registration.showNotification`),
+   * the only way that works on Android Chrome, and falls back to `new Notification` when no
+   * worker is ready. Resolves true when a notification was shown.
+   */
+  function showSystemNotification(title, body, createdAt) {
+    if (!('Notification' in window) || Notification.permission !== 'granted' || !state.room) return Promise.resolve(false);
+    const options = {
+      body,
+      tag: `swarm-${state.room.code}`, // one live notification per swarm: a newer message replaces it
+      renotify: true,
+      icon: new URL(`${APP_BASE}icons/icon-192.png`, location.href).href,
+      badge: new URL(`${APP_BASE}icons/favicon-32.png`, location.href).href,
+      timestamp: createdAt || Date.now(),
+      data: { code: state.room.code },
+    };
+    if (!('serviceWorker' in navigator) || !navigator.serviceWorker) {
+      return Promise.resolve(legacySystemNotification(title, options));
+    }
+    // `ready` never settles when no worker is registered, so give it a moment, then use the old API.
+    const viaWorker = navigator.serviceWorker.ready
+      .then((reg) => reg.showNotification(title, options))
+      .then(() => true)
+      .catch(() => false);
+    const timeout = new Promise((resolve) => { setTimeout(() => resolve(false), 1500); });
+    return Promise.race([viaWorker, timeout])
+      .then((shown) => (shown ? true : legacySystemNotification(title, options)));
+  }
+
+  /** A message from someone else just arrived. Notify only when the page is not being looked at. */
+  function notifyIncoming(message) {
+    if (!pageAway()) return;
+    notifyState.unseen += 1;
+    updateTitleBadge();
+    // A burst of messages (several within 300 ms) becomes one notification, not a stack.
+    notifyBatch.count += 1;
+    notifyBatch.last = message;
+    clearTimeout(notifyBatch.timer);
+    notifyBatch.timer = setTimeout(flushIncomingNotification, 300);
+  }
+
+  function flushIncomingNotification() {
+    const total = notifyBatch.count;
+    const last = notifyBatch.last;
+    notifyBatch.count = 0;
+    notifyBatch.last = null;
+    notifyBatch.timer = null;
+    if (!last || !pageAway()) return;
+    const title = notificationTitle(last);
+    const preview = notificationPreview(last);
+    const body = total > 1 ? `${total} new messages · ${preview}` : preview;
+    showSystemNotification(title, body, last.createdAt).then((shown) => {
+      // No system notification (permission not given, or blocked)? A chime still alerts the user.
+      if (!shown && pageAway()) playChime();
+    });
+  }
+
+  function notificationPermission() {
+    if (!('Notification' in window)) return 'unsupported';
+    return Notification.permission; // 'default' | 'granted' | 'denied'
+  }
+
+  /** Keeps the ⋮ menu item in sync with the browser's notification permission. */
+  function renderNotifyItem() {
+    if (!els.menuNotify) return;
+    const permission = notificationPermission();
+    if (permission === 'unsupported') { hide(els.menuNotify); return; }
+    show(els.menuNotify);
+    els.menuNotify.dataset.state = permission;
+    els.menuNotify.textContent = permission === 'granted'
+      ? 'Notifications are on'
+      : permission === 'denied' ? 'Notifications blocked by browser' : 'Turn on notifications';
+  }
+
+  function askNotificationPermission() {
+    return new Promise((resolve) => {
+      const handled = (result) => resolve(result || 'denied'); // a Promise settles only once
+      try {
+        const ask = Notification.requestPermission(handled);
+        if (ask && typeof ask.then === 'function') ask.then(handled, () => resolve('denied'));
+      } catch { resolve('denied'); }
+    });
+  }
+
+  function onNotifyItemClick() {
+    closeMenu();
+    const permission = notificationPermission();
+    if (permission === 'unsupported') return;
+    if (permission === 'granted') {
+      toast('Notifications are already on - new messages show up while Swarm is open in a tab.');
+      showSystemNotification('Swarm', 'Notifications are on. New messages will show up like this.', Date.now());
+      return;
+    }
+    if (permission === 'denied') {
+      toast('Notifications are blocked for this site. Allow them from the padlock or site-settings icon in the address bar, then reload.', 'error');
+      return;
+    }
+    askNotificationPermission().then((result) => {
+      renderNotifyItem();
+      if (result === 'granted') {
+        toast('Notifications on - new messages will pop up while Swarm is open in a tab.');
+        showSystemNotification('Swarm', 'Notifications are on. New messages will show up like this.', Date.now());
+      } else if (result === 'denied') {
+        toast('Notifications stay off. You can allow them later from the padlock or site-settings icon in the address bar.', 'error');
+      }
+    });
+  }
   function receiveMessage(message) {
     if (!state.room || !state.member || !message) return;
     const mine = message.userId === state.member.id;
@@ -1851,13 +2052,15 @@
     upsertMessage(message);
     appendMessageToDom(message);
     renderTypingRow();
+    if (!mine) notifyIncoming(message);
 
     if (mine) {
       scrollToBottom(true);
-    } else if (nearBottom) {
+    } else if (nearBottom && !document.hidden) {
       scrollToBottom(true);
       markRead();
     } else {
+      // (A hidden tab can't have "read" anything, so the message stays unread until the tab is back.)
       els.jumpBtn.hidden = false;
       els.jumpBtn.innerHTML = 'New message <span aria-hidden="true">↓</span>';
     }
@@ -2757,9 +2960,12 @@
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && state.session && state.room && !els.chat.hidden) {
-      markRead(true);
-      if (state.loaded) updateUnreadAfterReturn();
+    if (document.visibilityState === 'visible') {
+      clearUnseen();
+      if (state.session && state.room && !els.chat.hidden) {
+        markRead(true);
+        if (state.loaded) updateUnreadAfterReturn();
+      }
     } else if (document.visibilityState === 'hidden') {
       stopTyping(true);
       markSeenNow();
@@ -2767,6 +2973,7 @@
   });
   window.addEventListener('pagehide', markSeenNow);
   window.addEventListener('focus', () => {
+    clearUnseen();
     if (state.session && state.room && !els.chat.hidden && isNearBottom(220)) markRead(true);
   });
   window.addEventListener('online', () => {
@@ -2840,7 +3047,7 @@
   els.menuBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const open = els.menuPop.hidden;
-    if (open) renderMenuVault();
+    if (open) { renderMenuVault(); renderNotifyItem(); }
     els.menuPop.hidden = !open;
     els.menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   });
@@ -2995,6 +3202,8 @@
   // desktop and on phones - there is no install prompt. The menu item only needs the popover to
   // close behind the download.
   els.menuDownload.addEventListener('click', closeMenu);
+  if (els.menuNotify) els.menuNotify.addEventListener('click', onNotifyItemClick);
+  renderNotifyItem();
 
   // -------------------------------------------------------------------------
   // Landing events

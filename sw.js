@@ -1,7 +1,7 @@
 /* Swarm service worker — caches the app shell for instant starts and offline reading.
  * Registered at <app base>/sw.js, so every path below is relative to the folder the site lives in
  * (works at /, /swarm/ or any other sub-path). */
-const VERSION = 'swarm-v7';
+const VERSION = 'swarm-v8';
 const SHELL_CACHE = `${VERSION}-shell`;
 const MEDIA_CACHE = `${VERSION}-media`;
 
@@ -131,4 +131,22 @@ self.addEventListener('fetch', (event) => {
       })),
     );
   }
+});
+
+// Tapping a new-message notification (posted by the page through registration.showNotification):
+// bring an open Swarm tab to the front, or open the app if no tab is left. The page's own focus
+// handler clears the "(N)" title count and marks messages read.
+self.addEventListener('notificationclick', (event) => {
+  const note = event.notification;
+  if (note) note.close();
+  event.waitUntil((async () => {
+    try {
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      const open = windows.find((client) => client.url.startsWith(BASE_URL));
+      if (open) {
+        try { await open.focus(); return; } catch { /* fall through and open a fresh window */ }
+      }
+      await self.clients.openWindow(BASE_URL);
+    } catch { /* nothing else to do */ }
+  })());
 });
