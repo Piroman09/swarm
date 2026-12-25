@@ -574,6 +574,41 @@ svg { display: block; }
 }
 
 /* --------------------------------------------------------------------------
+   Android app download — a plain link to the GitHub release APK
+   -------------------------------------------------------------------------- */
+.apk-card {
+  display: flex; align-items: center; gap: 12px;
+  max-width: 500px;
+  margin: 20px 0 0 auto;
+  padding: 12px 16px 12px 13px;
+  background: var(--acid);
+  border: var(--line);
+  border-radius: 22px;
+  box-shadow: var(--shadow-hard-sm);
+  color: var(--ink);
+  text-decoration: none;
+  transition: transform 0.14s var(--ease-pop), box-shadow 0.14s ease, background 0.18s ease;
+}
+.apk-card:hover { transform: translate(-2px, -2px); box-shadow: 6px 6px 0 var(--ink); background: var(--acid-deep); }
+.apk-card:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--ink); }
+.apk-card:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+.apk-card-icon {
+  display: grid; place-items: center;
+  width: 42px; height: 42px; flex: 0 0 auto;
+  border-radius: 13px; background: var(--ink); color: var(--acid);
+  font-weight: 700; font-size: 21px; line-height: 1;
+}
+.apk-card-text { flex: 1 1 auto; min-width: 0; }
+.apk-card-text strong {
+  display: block;
+  font-family: var(--font-display); font-weight: 400;
+  font-size: 18px; line-height: 1.15; letter-spacing: -0.01em;
+}
+.apk-card-text small { display: block; font-size: 12.5px; font-weight: 600; color: var(--ink-80); margin-top: 2px; }
+.apk-card-arrow { flex: 0 0 auto; font-weight: 700; font-size: 21px; transition: transform 0.2s var(--ease-pop); }
+.apk-card:hover .apk-card-arrow { transform: translateX(4px); }
+
+/* --------------------------------------------------------------------------
    Your swarms — remembered swarms on the landing card + chat switchers
    -------------------------------------------------------------------------- */
 .vault-card {
@@ -668,6 +703,7 @@ svg { display: block; }
 .menu-vault-open .vault-arrow { margin-left: auto; color: var(--ink-60); }
 
 @media (max-width: 980px) {
+  .apk-card { margin: 20px auto 0; }
   .vault-card { margin: 24px auto 0; }
 }
 
@@ -768,6 +804,7 @@ svg { display: block; }
   display: flex; align-items: center; gap: 11px;
   width: 100%;
   text-align: left;
+  text-decoration: none;
   background: rgba(244, 241, 232, 0.08);
   border: 2px solid rgba(244, 241, 232, 0.2);
   border-radius: 15px;
@@ -831,6 +868,7 @@ svg { display: block; }
 .install-chip {
   display: inline-flex; align-items: center; gap: 6px;
   margin-right: 4px; padding: 8px 13px;
+  text-decoration: none; color: var(--ink);
   border: 2.5px solid var(--ink); border-radius: 999px;
   background: var(--pink); font-weight: 700; font-size: 13.5px;
   box-shadow: 3px 3px 0 var(--ink);
@@ -849,13 +887,17 @@ svg { display: block; }
   z-index: 30;
   animation: pop-in 0.16s var(--ease-pop);
 }
-.menu-pop button {
+.menu-pop button,
+.menu-pop a[role="menuitem"] {
   display: block; width: 100%; text-align: left;
   background: none; border: 0; border-radius: 10px;
   padding: 10px 12px;
   font-weight: 600; font-size: 14.5px;
+  color: inherit; text-decoration: none;
 }
-.menu-pop button:hover { background: var(--acid); }
+.menu-pop button:hover,
+.menu-pop a[role="menuitem"]:hover,
+.menu-pop a[role="menuitem"]:focus-visible { background: var(--acid); }
 .menu-pop hr { border: 0; border-top: 2px dashed var(--ink-12); margin: 5px 4px; }
 .menu-pop .menu-danger { color: var(--red); }
 .menu-pop .menu-danger:hover { background: #ffe1da; }

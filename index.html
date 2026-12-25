@@ -163,6 +163,15 @@
         </form>
       </div>
 
+      <a class="apk-card" id="download-apk" href="https://github.com/Piroman09/swarm/releases/latest/download/swarm-1.4.0-debug.apk" download rel="noopener">
+        <span class="apk-card-icon" aria-hidden="true">↓</span>
+        <span class="apk-card-text">
+          <strong>Download for Android</strong>
+          <small>Swarm 1.4.0 APK · 61.5 MB · taps straight into a download</small>
+        </span>
+        <span class="apk-card-arrow" aria-hidden="true">→</span>
+      </a>
+
       <div class="vault-card" id="landing-vault" hidden>
         <p class="vault-title">your swarms on this device</p>
         <ul class="vault-list" id="landing-vault-list"></ul>
@@ -241,10 +250,10 @@
       </div>
 
       <div class="side-foot">
-        <button type="button" class="install-row" id="install-btn-side" hidden>
+        <a class="install-row" id="download-apk-side" href="https://github.com/Piroman09/swarm/releases/latest/download/swarm-1.4.0-debug.apk" download rel="noopener">
           <span class="install-icon" aria-hidden="true">↓</span>
-          <span><strong>Install Swarm</strong><small>Put it on your home screen</small></span>
-        </button>
+          <span><strong>Download the app</strong><small>Android APK · 61.5 MB</small></span>
+        </a>
         <button type="button" class="link-btn link-light" id="new-swarm-side">+ start another swarm</button>
       </div>
     </aside>
@@ -259,9 +268,9 @@
           </div>
         </div>
         <div class="hdr-actions">
-          <button type="button" class="install-chip" id="install-btn-top" hidden>
-            <span aria-hidden="true">↓</span> Install
-          </button>
+          <a class="install-chip" id="download-apk-top" href="https://github.com/Piroman09/swarm/releases/latest/download/swarm-1.4.0-debug.apk" download rel="noopener">
+            <span aria-hidden="true">↓</span> APK
+          </a>
           <button type="button" class="btn btn-acid btn-sm" id="invite-btn">
             <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path d="M15 19a5 5 0 0 0-10 0M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm7-3v6m-3-3h6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
             <span>Invite</span>
@@ -272,7 +281,7 @@
           <div class="menu-pop" id="menu-pop" role="menu" hidden>
             <button type="button" role="menuitem" id="menu-copy">Copy invite link</button>
             <button type="button" role="menuitem" id="menu-qr">Show invite QR</button>
-            <button type="button" role="menuitem" id="menu-install" hidden>Install app</button>
+            <a role="menuitem" id="menu-download-apk" href="https://github.com/Piroman09/swarm/releases/latest/download/swarm-1.4.0-debug.apk" download rel="noopener">Download Android app (APK)</a>
             <hr>
             <div class="menu-vault" id="menu-vault" hidden>
               <p class="menu-vault-label">switch swarm</p>

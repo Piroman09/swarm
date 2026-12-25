@@ -97,7 +97,6 @@
     sideInviteCopy: $('#side-invite-copy'),
     sideCopy: $('#side-copy'),
     sideShare: $('#side-share'),
-    sideInstall: $('#install-btn-side'),
     newSwarmSide: $('#new-swarm-side'),
 
     hdrAvatar: $('#hdr-avatar'),
@@ -109,11 +108,10 @@
     menuPop: $('#menu-pop'),
     menuCopy: $('#menu-copy'),
     menuQr: $('#menu-qr'),
-    menuInstall: $('#menu-install'),
+    menuDownload: $('#menu-download-apk'),
     menuNew: $('#menu-new'),
     menuVault: $('#menu-vault'),
     menuVaultList: $('#menu-vault-list'),
-    installTop: $('#install-btn-top'),
 
     joinBanner: $('#join-banner'),
     joinBannerText: $('#join-banner-text'),
@@ -209,7 +207,6 @@
     readTimer: null,
     lastReadEmitAt: 0,
     initialScrollPending: false,
-    deferredPrompt: null,
     template: null, // 'full' | 'pending' (partner hasn't joined yet)
     previewTimer: null,
     previewSeq: 0,
@@ -2833,7 +2830,7 @@
   });
 
   // -------------------------------------------------------------------------
-  // Menus, modals, lightbox, install
+  // Menus, modals, lightbox
   // -------------------------------------------------------------------------
 
   function closeMenu() {
@@ -2993,50 +2990,11 @@
   els.menuNew.addEventListener('click', startAnotherSwarm);
   els.newSwarmSide.addEventListener('click', startAnotherSwarm);
 
-  // Install (PWA)
-  window.addEventListener('beforeinstallprompt', (e) => {
-    e.preventDefault();
-    state.deferredPrompt = e;
-    showInstallButtons();
-  });
-  window.addEventListener('appinstalled', () => {
-    state.deferredPrompt = null;
-    hideInstallButtons();
-    toast('Swarm installed. Check your home screen 🐝');
-  });
-
-  function showInstallButtons() {
-    show(els.sideInstall);
-    show(els.installTop);
-    show(els.menuInstall);
-  }
-  function hideInstallButtons() {
-    hide(els.sideInstall);
-    hide(els.installTop);
-    hide(els.menuInstall);
-  }
-  async function handleInstall() {
-    closeMenu();
-    if (state.deferredPrompt) {
-      const promptEvent = state.deferredPrompt;
-      state.deferredPrompt = null;
-      try {
-        await promptEvent.prompt();
-        const choice = await promptEvent.userChoice;
-        if (choice && choice.outcome === 'accepted') hideInstallButtons();
-        else showInstallButtons();
-      } catch {
-        toast('Install prompt did not open. Use your browser menu → “Add to Home screen”.');
-      }
-      return;
-    }
-    toast('In Chrome: tap ⋮ → “Add to Home screen” or “Install app”. On iPhone: Share → Add to Home Screen.');
-  }
-  els.sideInstall.addEventListener('click', handleInstall);
-  els.installTop.addEventListener('click', handleInstall);
-  els.menuInstall.addEventListener('click', handleInstall);
-  // Always offer the item in the menu so people know installing exists.
-  show(els.menuInstall);
+  // Android app download. Every download control on the page is a plain link to the APK on the
+  // latest GitHub release (see the data in index.html), so tapping it just downloads the file on
+  // desktop and on phones - there is no install prompt. The menu item only needs the popover to
+  // close behind the download.
+  els.menuDownload.addEventListener('click', closeMenu);
 
   // -------------------------------------------------------------------------
   // Landing events
