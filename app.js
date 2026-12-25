@@ -3,6 +3,7 @@
   'use strict';
 
   const SESSION_KEY = 'swarm.session.v1';
+  const VAULT_KEY = 'swarm.vault.v1'; // every swarm this browser has joined, so you can hop between them
   const MAX_UPLOAD = 8 * 1024 * 1024;
   const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif'];
   const TYPING_IDLE_MS = 3500; // keep the "typing…" bubble up through short thinking pauses
@@ -52,11 +53,15 @@
     invitePreviewFaces: $('#invite-preview-faces'),
     invitePreviewText: $('#invite-preview-text'),
     headerJoinBtn: $('#header-join-btn'),
+    landingVault: $('#landing-vault'),
+    landingVaultList: $('#landing-vault-list'),
 
     sideRoomName: $('#side-room-name'),
     sideCode: $('#side-code'),
     sideCodeText: $('#side-code-text'),
     sideMembers: $('#side-members'),
+    sideVault: $('#side-vault'),
+    sideVaultList: $('#side-vault-list'),
     sideInvite: $('#side-invite'),
     sideQr: $('#side-qr'),
     sideInviteCopy: $('#side-invite-copy'),
@@ -76,6 +81,8 @@
     menuQr: $('#menu-qr'),
     menuInstall: $('#menu-install'),
     menuNew: $('#menu-new'),
+    menuVault: $('#menu-vault'),
+    menuVaultList: $('#menu-vault-list'),
     installTop: $('#install-btn-top'),
 
     joinBanner: $('#join-banner'),
@@ -222,6 +229,190 @@
   }
   function clearSession() {
     try { localStorage.removeItem(SESSION_KEY); } catch { /* ignore */ }
+  }
+
+  // -------------------------------------------------------------------------
+  // Swarm vault — remembers every swarm this browser has joined (local to this device).
+  // Starting a swarm with someone else never throws the old one away; it stays listed so you
+  // can hop back to it. Entries belong to the transport mode they were made in.
+  // -------------------------------------------------------------------------
+
+  function loadVaultAll() {
+    try {
+      const list = JSON.parse(localStorage.getItem(VAULT_KEY) || '[]');
+      return Array.isArray(list) ? list.filter((e) => e && typeof e.code === 'string' && e.code) : [];
+    } catch { return []; }
+  }
+  function saveVaultAll(list) {
+    try { localStorage.setItem(VAULT_KEY, JSON.stringify(list)); } catch { /* storage might be blocked */ }
+  }
+  /** Swarms for the current transport mode, most recently used first. */
+  function vaultEntries() {
+    return loadVaultAll()
+      .filter((e) => (e.mode || 'relay') === MODE && (MODE === 'cloud' ? e.memberId : e.token))
+      .sort((a, b) => (b.lastAt || 0) - (a.lastAt || 0));
+  }
+  function vaultFind(code) {
+    return vaultEntries().find((e) => e.code === code) || null;
+  }
+  /** Insert or refresh a swarm in the vault (matched by code + mode). */
+  function rememberSwarm(entry) {
+    if (!entry || !entry.code || (entry.mode || 'relay') !== MODE) return;
+    const rest = loadVaultAll().filter((e) => !(e.code === entry.code && (e.mode || 'relay') === MODE));
+    rest.push({ ...entry, mode: MODE, lastAt: entry.lastAt || Date.now() });
+    saveVaultAll(rest);
+  }
+  function forgetSwarm(code) {
+    const before = loadVaultAll();
+    const after = before.filter((e) => !(e.code === code && (e.mode || 'relay') === MODE));
+    if (after.length !== before.length) saveVaultAll(after);
+  }
+  /** Snapshot of the chat we're in right now, in the shape the vault stores. */
+  function vaultFromState() {
+    if (!state.room || !state.member || !state.session) return null;
+    const p = partner();
+    return {
+      code: state.room.code,
+      mode: MODE,
+      token: state.session.token || '',
+      memberId: state.session.memberId || state.member.id,
+      name: state.room.name || 'the swarm',
+      myName: state.member.name || '', myEmoji: state.member.emoji || '🐝', myColor: state.member.color || '#FFD43B',
+      partnerName: p ? (p.name || '') : '', partnerEmoji: p ? (p.emoji || '') : '', partnerColor: p ? (p.color || '') : '',
+      shared: !!p,
+      lastAt: Date.now(),
+    };
+  }
+  function vaultWho(entry) {
+    return entry.shared ? `with ${entry.partnerName || 'your person'}` : '1 spot open';
+  }
+
+  let vaultSwitching = false;
+
+  function renderVaultLists() {
+    renderLandingVault();
+    renderSideVault();
+    renderMenuVault();
+  }
+
+  function renderLandingVault() {
+    if (!els.landingVault || !els.landingVaultList) return;
+    const entries = vaultEntries();
+    if (!entries.length) { hide(els.landingVault); els.landingVaultList.replaceChildren(); return; }
+    const rows = entries.map((e) => {
+      const name = e.name || 'the swarm';
+      const open = el('button', {
+          type: 'button', class: 'vault-open', 'data-vault-code': e.code,
+          'aria-label': `Open ${name}, ${vaultWho(e)}`,
+        },
+        el('span', { class: 'vault-face', style: `background:${e.shared ? e.partnerColor : e.myColor}`, 'aria-hidden': 'true', text: e.shared ? e.partnerEmoji : e.myEmoji }),
+        el('span', { class: 'vault-text' },
+          el('strong', { text: name }),
+          el('small', { text: vaultWho(e) }),
+        ),
+        el('span', { class: 'vault-code', text: e.code }),
+        el('span', { class: 'vault-arrow', 'aria-hidden': 'true', text: '→' }),
+      );
+      const forget = el('button', {
+        type: 'button', class: 'vault-forget', 'data-vault-forget': e.code,
+        'aria-label': `Remove ${name} from this list`,
+        title: 'Remove from this list (the chat is not deleted)',
+        text: '×',
+      });
+      return el('li', { class: 'vault-item' }, open, forget);
+    });
+    els.landingVaultList.replaceChildren(...rows);
+    show(els.landingVault);
+  }
+
+  function vaultSwitchButton(e, cls, label) {
+    const name = e.name || 'the swarm';
+    return el('button', {
+        type: 'button', class: cls, 'data-vault-code': e.code,
+        'aria-label': `Switch to ${name}, ${vaultWho(e)}`,
+      },
+      el('span', { class: 'vault-face vault-face-sm', style: `background:${e.shared ? e.partnerColor : e.myColor}`, 'aria-hidden': 'true', text: e.shared ? e.partnerEmoji : e.myEmoji }),
+      el('span', { class: 'vault-text' },
+        el('strong', { text: name }),
+        el('small', { text: vaultWho(e) }),
+      ),
+      el('span', { class: 'vault-arrow', 'aria-hidden': 'true', text: '→' }),
+    );
+  }
+
+  function renderSideVault() {
+    if (!els.sideVault || !els.sideVaultList) return;
+    const current = state.room && state.room.code;
+    const entries = vaultEntries().filter((e) => e.code !== current);
+    if (!entries.length) { hide(els.sideVault); els.sideVaultList.replaceChildren(); return; }
+    els.sideVaultList.replaceChildren(...entries.map((e) => el('li', {}, vaultSwitchButton(e, 'vault-switch'))));
+    show(els.sideVault);
+  }
+
+  function renderMenuVault() {
+    if (!els.menuVault || !els.menuVaultList) return;
+    const current = state.room && state.room.code;
+    const entries = vaultEntries().filter((e) => e.code !== current);
+    if (!entries.length) { hide(els.menuVault); els.menuVaultList.replaceChildren(); return; }
+    const items = entries.map((e) => {
+      const btn = vaultSwitchButton(e, 'menu-vault-open');
+      btn.setAttribute('role', 'menuitem');
+      return btn;
+    });
+    els.menuVaultList.replaceChildren(...items);
+    show(els.menuVault);
+  }
+
+  /**
+   * Hop to another remembered swarm. We check with the server first (same browser account, same
+   * seat), so a stale entry can be dropped without disturbing the chat that's open right now.
+   */
+  async function openVaultEntry(entry) {
+    if (!entry || vaultSwitching) return;
+    if (state.session && state.session.code === entry.code) return;
+    closeMenu();
+    vaultSwitching = true;
+    const label = entry.name || 'That swarm';
+    try {
+      let data;
+      try {
+        data = await transport.resume(entry);
+      } catch (err) {
+        const status = err && err.status;
+        if (status === 401 || status === 403 || status === 404 || status === 409) {
+          forgetSwarm(entry.code);
+          if (state.session && state.session.code === entry.code) {
+            clearSession();
+            state.session = null;
+            showLanding({ notice: `"${label}" is no longer available.` });
+          } else {
+            renderVaultLists();
+            toast(`"${label}" is no longer available, so it was removed from your list.`);
+          }
+          return;
+        }
+        toast('Could not reach that swarm. Check your connection and try again.', 'error');
+        return;
+      }
+      await enterChat({
+        room: data.room, member: data.member,
+        token: data.token !== undefined ? data.token : entry.token,
+      });
+    } finally {
+      vaultSwitching = false;
+    }
+  }
+
+  function forgetVaultEntry(code) {
+    const entry = vaultFind(code);
+    if (!entry) return;
+    const name = entry.name || code;
+    const ok = window.confirm(`Remove "${name}" from this device's list? The chat itself is not deleted — you can rejoin it with code ${code}.`);
+    if (!ok) return;
+    forgetSwarm(code);
+    if (state.session && state.session.code === code) clearSession();
+    renderVaultLists();
+    toast('Removed from your list.');
   }
 
   function inviteUrl(code) {
@@ -402,6 +593,7 @@
     closeGifSheet();
     hideLightbox();
     closeAllModals();
+    renderVaultLists();
     if (tab === 'join') openJoinWithCode(code, { prefill: !!code });
     else setTab('create');
     if (notice) toast(notice);
@@ -423,6 +615,10 @@
   async function enterChat(payload) {
     // payload: { room, member, token } — from create/join, a resume, or the transport.
     const seq = ++state.enterSeq;
+    // Leaving another swarm? Its vault entry gets a fresh snapshot before we swap it out.
+    if (state.room && state.member && state.session && state.session.code !== payload.room.code) {
+      rememberSwarm(vaultFromState());
+    }
     teardownSocket();
     state.room = payload.room;
     state.member = payload.member;
@@ -476,6 +672,7 @@
     } catch (err) {
       if (seq !== state.enterSeq) return;
       if (err && (err.status === 401 || err.status === 404)) {
+        forgetSwarm(code);
         clearSession();
         state.session = null;
         showLanding({ notice: 'That swarm is no longer available. Start a fresh one?' });
@@ -491,6 +688,7 @@
     state.member = data.member;
     state.session.memberId = state.member.id;
     saveSession(state.session);
+    rememberSwarm(vaultFromState()); // stays listed on the landing page + switchers
     state.messages = data.messages.filter((m) => !isPending(m));
     state.loaded = true;
 
@@ -544,6 +742,7 @@
     },
 
     onAuthLost() {
+      if (state.session && state.session.code) forgetSwarm(state.session.code);
       clearSession();
       state.session = null;
       teardownSocket();
@@ -838,6 +1037,7 @@
     const me = state.room.members.find((m) => m.id === state.member.id);
     if (me) state.member = me;
     const p = partner();
+    rememberSwarm(vaultFromState());
     const pId = p ? p.id : null;
     if (state.renderedPartnerId !== pId) {
       state.renderedPartnerId = pId;
@@ -913,6 +1113,8 @@
     }
     els.sideMembers.replaceChildren(...rows);
     updateInviteVisibility();
+    renderSideVault();
+    renderMenuVault();
   }
 
   function updateInviteVisibility() {
@@ -1730,11 +1932,26 @@
   els.menuBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     const open = els.menuPop.hidden;
+    if (open) renderMenuVault();
     els.menuPop.hidden = !open;
     els.menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
   });
   document.addEventListener('click', (e) => {
     if (!els.menuPop.hidden && !els.menuPop.contains(e.target) && e.target !== els.menuBtn) closeMenu();
+  });
+
+  // Swarm switcher (landing card, sidebar list, header menu)
+  document.addEventListener('click', (e) => {
+    const target = e.target instanceof Element ? e.target : null;
+    if (!target) return;
+    const forgetBtn = target.closest('[data-vault-forget]');
+    if (forgetBtn) { e.preventDefault(); forgetVaultEntry(forgetBtn.dataset.vaultForget); return; }
+    const openBtn = target.closest('[data-vault-code]');
+    if (openBtn) {
+      e.preventDefault();
+      const entry = vaultFind(openBtn.dataset.vaultCode);
+      if (entry) openVaultEntry(entry);
+    }
   });
 
   function openModal(id) {
@@ -1837,11 +2054,12 @@
     if (!els.menuPop.hidden) { closeMenu(); els.menuBtn.focus(); }
   });
 
-  // Starting another swarm
+  // Starting another swarm — the current one stays in "your swarms" so you can come back to it.
   async function startAnotherSwarm() {
     closeMenu();
-    const ok = window.confirm('Start a new swarm? You will leave this one on this device. If you might want to come back, copy the invite link first.');
+    const ok = window.confirm('Start a new swarm? This one stays saved in "your swarms" on this device, so you can switch back to it anytime.');
     if (!ok) return;
+    if (state.room && state.member && state.session) rememberSwarm(vaultFromState());
     teardownSocket();
     clearSession();
     state.session = null;
@@ -2067,6 +2285,7 @@
         if (seq !== state.enterSeq) return;
         const status = err && err.status;
         if (status === 401 || status === 403 || status === 404 || status === 409) {
+          forgetSwarm(stored.code);
           clearSession();
           state.session = null;
           showLanding({ tab: deepCode ? 'join' : 'create', code: deepCode, notice: 'Your old swarm is no longer available. Start a fresh one?' });

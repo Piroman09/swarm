@@ -541,6 +541,104 @@ svg { display: block; }
   box-shadow: 8px 8px 0 rgba(225, 255, 61, 0.9);
 }
 
+/* --------------------------------------------------------------------------
+   Your swarms — remembered swarms on the landing card + chat switchers
+   -------------------------------------------------------------------------- */
+.vault-card {
+  max-width: 500px;
+  margin: 24px 0 0 auto;
+  background: var(--paper);
+  border: var(--line);
+  border-radius: 24px;
+  box-shadow: 8px 8px 0 var(--ink);
+  padding: 14px 12px 12px;
+  transform: rotate(-0.5deg);
+}
+.vault-title {
+  font-size: 11.5px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
+  color: var(--ink-60);
+  padding: 2px 8px 9px;
+}
+.vault-list { display: flex; flex-direction: column; gap: 8px; }
+.vault-item { display: flex; align-items: stretch; gap: 5px; }
+
+.vault-open,
+.vault-switch,
+.menu-vault-open {
+  display: flex; align-items: center; gap: 10px;
+  flex: 1 1 auto; min-width: 0;
+  text-align: left;
+  color: var(--ink);
+  background: var(--white);
+  border: 2.5px solid var(--ink);
+  border-radius: 15px;
+  padding: 8px 10px;
+  transition: transform 0.15s var(--ease-pop), box-shadow 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+.vault-open:hover, .vault-open:focus-visible { transform: translate(-2px, -2px); box-shadow: 4px 4px 0 var(--ink); background: #fffef7; }
+.vault-open:active { transform: none; box-shadow: none; }
+.vault-face {
+  display: grid; place-items: center;
+  width: 38px; height: 38px; flex: 0 0 auto;
+  border: 2px solid var(--ink); border-radius: 50%;
+  font-size: 19px; line-height: 1;
+  box-shadow: 2px 2px 0 var(--ink);
+}
+.vault-face-sm { width: 32px; height: 32px; font-size: 16px; box-shadow: none; }
+.vault-text { min-width: 0; flex: 1 1 auto; }
+.vault-text strong { display: block; font-size: 14.5px; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vault-text small { display: block; font-size: 12px; color: var(--ink-60); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vault-code { flex: 0 0 auto; font-family: var(--font-display); font-size: 12.5px; letter-spacing: 0.1em; color: var(--ink-60); }
+.vault-arrow { flex: 0 0 auto; font-weight: 700; font-size: 16px; color: var(--ink); transition: transform 0.15s var(--ease-pop); }
+.vault-open:hover .vault-arrow, .vault-switch:hover .vault-arrow { transform: translateX(2px); }
+.vault-forget {
+  flex: 0 0 auto; width: 36px;
+  display: grid; place-items: center;
+  background: transparent; color: var(--ink-40);
+  border: 2.5px solid transparent; border-radius: 13px;
+  font-size: 19px; font-weight: 700; line-height: 1;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+.vault-forget:hover, .vault-forget:focus-visible { color: var(--red); background: #ffe1da; border-color: var(--ink); }
+
+/* Dark sidebar switcher */
+.side-vault .side-label { margin-bottom: 9px; }
+.vault-list-dark .vault-switch {
+  width: 100%;
+  background: rgba(244, 241, 232, 0.07);
+  border: 2px solid rgba(244, 241, 232, 0.14);
+  color: var(--cream);
+  padding: 8px 10px;
+}
+.vault-list-dark .vault-switch:hover, .vault-list-dark .vault-switch:focus-visible { background: rgba(225, 255, 61, 0.12); border-color: var(--acid); transform: translateY(-2px); }
+.vault-list-dark .vault-text small { color: rgba(244, 241, 232, 0.55); }
+.vault-list-dark .vault-face { border-color: rgba(244, 241, 232, 0.85); }
+.vault-list-dark .vault-arrow { color: var(--acid); }
+
+/* Header menu switcher (the sidebar is hidden on phones, so this is the switcher there) */
+.menu-vault-label {
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase;
+  color: var(--ink-40);
+  padding: 7px 12px 4px;
+}
+.menu-pop .menu-vault-open {
+  display: flex; align-items: center; gap: 9px;
+  width: 100%;
+  background: none; border: 0; border-radius: 10px;
+  padding: 7px 10px;
+  color: var(--ink);
+}
+.menu-pop .menu-vault-open:hover, .menu-pop .menu-vault-open:focus-visible { background: var(--acid); }
+.menu-vault-open .vault-text { max-width: 150px; }
+.menu-vault-open .vault-text strong { font-size: 14px; }
+.menu-vault-open .vault-text small { color: var(--ink-60); }
+.menu-vault-open .vault-face { box-shadow: none; border-width: 2px; }
+.menu-vault-open .vault-arrow { margin-left: auto; color: var(--ink-60); }
+
+@media (max-width: 980px) {
+  .vault-card { margin: 24px auto 0; }
+}
+
 /* Sidebar */
 .sidebar {
   display: flex; flex-direction: column; justify-content: space-between;
@@ -1170,6 +1268,9 @@ svg { display: block; }
   .feature-row { gap: 8px 14px; font-size: 14px; margin-top: 20px; }
   .hero-proof { margin-top: 24px; }
   .hero-card-wrap { padding: 0 6px 30px; }
+  .vault-card { padding: 12px 9px 10px; margin-bottom: 60px; box-shadow: 6px 6px 0 var(--ink); }
+  .vault-open { padding: 7px 8px; gap: 8px; }
+  .vault-code { display: none; }
   .auth-card { padding: 10px; border-radius: 26px; box-shadow: 7px 7px 0 var(--ink); }
   .auth-form { padding: 20px 8px 10px; }
   .auth-tab { font-size: 13.5px; padding: 11px 4px; }
