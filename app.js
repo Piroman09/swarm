@@ -7,6 +7,9 @@
   const MAX_UPLOAD = 8 * 1024 * 1024;
   const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/avif'];
   const TYPING_IDLE_MS = 3500; // keep the "typing…" bubble up through short thinking pauses
+  const GROUP_CAP = 12; // fallback only: the server's room.cap is the source of truth
+  const GROUP_FACE = '👥';
+  const GROUP_COLOR = '#C7A6FF';
 
   // Cloud mode: public/config.js points the client at a Supabase project (public URL + publishable
   // key, both safe to ship in a static site). With no config there, the page talks to the Node
@@ -43,6 +46,8 @@
     joinForm: $('#join-form'),
     createName: $('#create-name'),
     createRoom: $('#create-room'),
+    kindPicker: $('#kind-picker'),
+    createKinds: $$('input[name="swarm-kind"]'),
     createError: $('#create-error'),
     createSubmit: $('#create-submit'),
     joinCode: $('#join-code'),
@@ -137,14 +142,14 @@
     messages: [],
     online: new Set(),
     lastSeen: {},
-    partnerTyping: false,
-    partnerTypingTimer: null,
+    typing: new Map(), // userId -> timeout id, for everyone (except me) currently typing
     pendingAttachment: null,
     gifCatalog: [],
     loaded: false,
     unreadBoundaryId: null,
     lastRenderedDay: null,
     renderedPartnerId: null,
+    renderedMemberIds: [],
     socket: null, // relay mode only (Socket.IO); cloud mode uses the transport's Realtime channel
     connected: false,
     pathInvites: true, // cloud mode: does this host serve /j/CODE as the app? (probed at boot)
@@ -270,21 +275,41 @@
   /** Snapshot of the chat we're in right now, in the shape the vault stores. */
   function vaultFromState() {
     if (!state.room || !state.member || !state.session) return null;
-    const p = partner();
+    const kind = roomKind();
+    const group = kind === 'group';
+    const p = group ? null : partner();
+    const count = state.room.members.length;
     return {
       code: state.room.code,
       mode: MODE,
       token: state.session.token || '',
       memberId: state.session.memberId || state.member.id,
       name: state.room.name || 'the swarm',
+      kind,
+      memberCount: count,
+      cap: roomCap(),
       myName: state.member.name || '', myEmoji: state.member.emoji || '🐝', myColor: state.member.color || '#FFD43B',
       partnerName: p ? (p.name || '') : '', partnerEmoji: p ? (p.emoji || '') : '', partnerColor: p ? (p.color || '') : '',
-      shared: !!p,
+      shared: group ? count > 1 : !!p,
       lastAt: Date.now(),
     };
   }
+  /** Second line under a vault row. Older entries have no "kind" and are duos. */
   function vaultWho(entry) {
+    if (entry.kind === 'group') {
+      const cap = Math.max(2, Number(entry.cap) || GROUP_CAP);
+      const count = Math.min(cap, Math.max(1, Number(entry.memberCount) || 1));
+      const left = cap - count;
+      return left > 0 ? `${count} of ${cap} bees · ${left} spot${left === 1 ? '' : 's'} open` : `${count} of ${cap} bees · full`;
+    }
     return entry.shared ? `with ${entry.partnerName || 'your person'}` : '1 spot open';
+  }
+  /** Face shown on a vault row: the group icon for groups, the partner (or me) for duos. */
+  function vaultFace(entry) {
+    if (entry.kind === 'group') return { emoji: GROUP_FACE, color: GROUP_COLOR };
+    return entry.shared
+      ? { emoji: entry.partnerEmoji || '🐝', color: entry.partnerColor || '#FFD43B' }
+      : { emoji: entry.myEmoji || '🐝', color: entry.myColor || '#FFD43B' };
   }
 
   let vaultSwitching = false;
@@ -301,11 +326,12 @@
     if (!entries.length) { hide(els.landingVault); els.landingVaultList.replaceChildren(); return; }
     const rows = entries.map((e) => {
       const name = e.name || 'the swarm';
+      const face = vaultFace(e);
       const open = el('button', {
           type: 'button', class: 'vault-open', 'data-vault-code': e.code,
           'aria-label': `Open ${name}, ${vaultWho(e)}`,
         },
-        el('span', { class: 'vault-face', style: `background:${e.shared ? e.partnerColor : e.myColor}`, 'aria-hidden': 'true', text: e.shared ? e.partnerEmoji : e.myEmoji }),
+        el('span', { class: 'vault-face', style: `background:${face.color}`, 'aria-hidden': 'true', text: face.emoji }),
         el('span', { class: 'vault-text' },
           el('strong', { text: name }),
           el('small', { text: vaultWho(e) }),
@@ -327,11 +353,12 @@
 
   function vaultSwitchButton(e, cls, label) {
     const name = e.name || 'the swarm';
+    const face = vaultFace(e);
     return el('button', {
         type: 'button', class: cls, 'data-vault-code': e.code,
         'aria-label': `Switch to ${name}, ${vaultWho(e)}`,
       },
-      el('span', { class: 'vault-face vault-face-sm', style: `background:${e.shared ? e.partnerColor : e.myColor}`, 'aria-hidden': 'true', text: e.shared ? e.partnerEmoji : e.myEmoji }),
+      el('span', { class: 'vault-face vault-face-sm', style: `background:${face.color}`, 'aria-hidden': 'true', text: face.emoji }),
       el('span', { class: 'vault-text' },
         el('strong', { text: name }),
         el('small', { text: vaultWho(e) }),
@@ -457,12 +484,12 @@
   async function shareInvite() {
     if (!state.room) return;
     const url = inviteUrl(state.room.code);
-    const partnerThere = isFull();
+    const roomIsFull = isFull();
     const title = `Join "${state.room.name}" on Swarm`;
     const text = `${state.member ? state.member.name + ' wants' : 'Come'} you in "${state.room.name}" on Swarm 🐝`;
     if (navigator.share) {
       try {
-        await navigator.share(partnerThere ? { title: 'Swarm', text: `We're already swarming on "${state.room.name}" 🐝`, url } : { title, text, url });
+        await navigator.share(roomIsFull ? { title: 'Swarm', text: `We're already swarming on "${state.room.name}" 🐝`, url } : { title, text, url });
         return;
       } catch (err) {
         if (err && err.name === 'AbortError') return;
@@ -507,14 +534,34 @@
   function memberById(id) {
     return (state.room && state.room.members.find((m) => m.id === id)) || null;
   }
+  /** 'duo' or 'group'. Relay rooms (and replies from older cloud schemas) have no kind and stay duos. */
+  function roomKind() {
+    return state.room && state.room.kind === 'group' ? 'group' : 'duo';
+  }
+  function isGroup() { return roomKind() === 'group'; }
+  /** Seats in this room: the server's cap, falling back to 2 for duos and 12 for groups. */
+  function roomCap() {
+    if (!state.room) return 2;
+    const n = Number(state.room.cap);
+    return Number.isFinite(n) && n >= 1 ? Math.floor(n) : (isGroup() ? GROUP_CAP : 2);
+  }
+  /** Everyone except me, in join order. */
+  function otherMembers() {
+    if (!state.room || !state.member) return [];
+    return state.room.members.filter((m) => m.id !== state.member.id);
+  }
+  /** In a duo this is the other person; in a group it is simply the first other member. */
   function partner() {
-    if (!state.room || !state.member) return null;
-    return state.room.members.find((m) => m.id !== state.member.id) || null;
+    return otherMembers()[0] || null;
+  }
+  function seatsLeft() {
+    return state.room ? Math.max(0, roomCap() - state.room.members.length) : 0;
   }
   function isFull() {
-    return !!(state.room && state.room.members.length >= 2);
+    return !!(state.room && state.room.members.length >= roomCap());
   }
   function isOnline(id) { return state.online.has(id); }
+  function plural(n, one, many) { return `${n} ${n === 1 ? one : many}`; }
 
   // -------------------------------------------------------------------------
   // Landing: tabs + code preview
@@ -561,14 +608,25 @@
       const data = await transport.preview(code);
       if (seq !== state.previewSeq) return;
       if (!data || !Array.isArray(data.members)) { hideInvitePreview(); return; }
-      els.invitePreviewFaces.replaceChildren(
-        ...data.members.map((m) => el('span', { style: `background:${m.color};border-radius:50%`, text: m.emoji })),
-        ...(data.full ? [] : [el('span', { style: 'background:#F4F1E8;border-radius:50%', text: '＋' })]),
-      );
+      const group = data.kind === 'group';
+      const cap = Number(data.cap) >= 1 ? Math.floor(Number(data.cap)) : (group ? GROUP_CAP : 2);
+      const count = Number(data.memberCount) || data.members.length;
+      const left = Math.max(0, cap - count);
+      // Show up to five faces, then "+N" for the rest, plus the open-slot bubble while there's room.
+      const faceNodes = data.members.slice(0, 5).map((m) => el('span', { style: `background:${m.color};border-radius:50%`, text: m.emoji }));
+      if (data.members.length > 5) faceNodes.push(el('span', { style: 'background:#F4F1E8;border-radius:50%;font-size:11px', text: `+${data.members.length - 5}` }));
+      if (!data.full) faceNodes.push(el('span', { style: 'background:#F4F1E8;border-radius:50%', text: '＋' }));
+      els.invitePreviewFaces.replaceChildren(...faceNodes);
+      const host = data.members[0];
       if (data.full) {
-        els.invitePreviewText.textContent = `"${data.name}" is full — both bees are already in.`;
+        els.invitePreviewText.textContent = group
+          ? `"${data.name}" is full — all ${cap} spots are taken.`
+          : `"${data.name}" is full — both bees are already in.`;
+      } else if (group) {
+        const hostName = host ? host.name : 'a mystery bee';
+        const who = count <= 1 ? hostName : `${hostName} and ${count - 1} more`;
+        els.invitePreviewText.textContent = `"${data.name}" with ${who} — ${plural(left, 'spot', 'spots')} left for you.`;
       } else {
-        const host = data.members[0];
         els.invitePreviewText.textContent = `"${data.name}" with ${host ? host.name : 'a mystery bee'} — one spot left for you.`;
       }
       els.invitePreview.hidden = false;
@@ -635,10 +693,11 @@
     state.loaded = false;
     state.online = new Set();
     state.lastSeen = {};
-    state.partnerTyping = false;
+    clearIncomingTyping();
     state.unreadBoundaryId = null;
     state.lastRenderedDay = null;
     state.renderedPartnerId = null;
+    state.renderedMemberIds = [];
     state.joinedAt = Date.now();
     state.pendingAttachment = null;
     resetComposer();
@@ -703,6 +762,7 @@
 
     state.lastRenderedDay = null;
     state.renderedPartnerId = (partner() || {}).id || null;
+    state.renderedMemberIds = state.room.members.map((m) => m.id);
     hide(els.joinBanner);
     renderSidebar();
     renderHeader();
@@ -735,7 +795,7 @@
     onDisconnected() {
       state.connected = false;
       state.online = new Set();
-      state.partnerTyping = false;
+      clearIncomingTyping();
       renderHeader();
       renderSidebar();
       renderTypingRow();
@@ -753,14 +813,19 @@
       const wasOnline = new Set(state.online);
       state.online = new Set(online || []);
       for (const [id, ts] of Object.entries(lastSeen || {})) state.lastSeen[id] = ts || 0;
-      const p = partner();
-      if (p) {
-        if (state.online.has(p.id) && !wasOnline.has(p.id) && state.loaded && !p.__greeted) {
-          // greet once per partner id after reconnect/join, but not on the very first presence of a fresh session
-          if (Date.now() - state.joinedAt > 2500) toast(`${p.name} is online 🐝`);
-          p.__greeted = true;
+      for (const id of [...state.typing.keys()]) {
+        if (!state.online.has(id)) dropTyping(id);
+      }
+      if (!isGroup()) {
+        const p = partner();
+        if (p) {
+          if (state.online.has(p.id) && !wasOnline.has(p.id) && state.loaded && !p.__greeted) {
+            // greet once per partner id after reconnect/join, but not on the very first presence of a fresh session
+            if (Date.now() - state.joinedAt > 2500) toast(`${p.name} is online 🐝`);
+            p.__greeted = true;
+          }
+          if (!state.online.has(p.id)) dropTyping(p.id);
         }
-        if (!state.online.has(p.id)) { state.partnerTyping = false; }
       }
       renderHeader();
       renderSidebar();
@@ -772,16 +837,17 @@
     },
 
     onTyping(payload) {
-      if (!payload) return;
-      const p = partner();
-      if (!p || payload.userId !== p.id) return;
-      state.partnerTyping = !!payload.typing;
-      clearTimeout(state.partnerTypingTimer);
+      if (!payload || !state.member || payload.userId === state.member.id) return;
+      const who = memberById(payload.userId);
+      if (!who) return;
+      clearTimeout(state.typing.get(payload.userId));
       if (payload.typing) {
-        state.partnerTypingTimer = setTimeout(() => { state.partnerTyping = false; renderTypingRow(); }, 4000);
+        state.typing.set(payload.userId, setTimeout(() => { dropTyping(payload.userId); renderTypingRow(); }, 4000));
+      } else {
+        state.typing.delete(payload.userId);
       }
       renderTypingRow();
-      if (state.partnerTyping && isNearBottom()) scrollToBottom(true);
+      if (payload.typing && isNearBottom()) scrollToBottom(true);
     },
 
     onRead(payload) {
@@ -797,10 +863,21 @@
     },
   };
 
+  function dropTyping(userId) {
+    clearTimeout(state.typing.get(userId));
+    state.typing.delete(userId);
+  }
+
+  function clearIncomingTyping() {
+    for (const timer of state.typing.values()) clearTimeout(timer);
+    state.typing.clear();
+  }
+
   function teardownSocket() {
     if (transport) transport.disconnect();
     state.connected = false;
     state.socket = null;
+    clearIncomingTyping();
     stopTyping(true);
   }
 
@@ -1019,7 +1096,8 @@
       if (room.members.some((m) => !m || !m.id)) return; // never accept an id-less roster
       const currentIds = state.room.members.map((m) => m.id).join(',');
       const nextIds = room.members.map((m) => m.id).join(',');
-      if (currentIds !== nextIds) {
+      const metaChanged = (room.kind && room.kind !== state.room.kind) || (room.cap && room.cap !== state.room.cap);
+      if (currentIds !== nextIds || metaChanged) {
         state.room = { ...state.room, ...room };
         onMembersChanged();
       }
@@ -1036,16 +1114,32 @@
     if (!state.member) return;
     const me = state.room.members.find((m) => m.id === state.member.id);
     if (me) state.member = me;
-    const p = partner();
     rememberSwarm(vaultFromState());
-    const pId = p ? p.id : null;
-    if (state.renderedPartnerId !== pId) {
-      state.renderedPartnerId = pId;
-      if (p) {
-        toast(`${p.name} joined the swarm ${p.emoji}`, '');
-        // The empty-state copy changes now that they're here; a light re-render keeps it accurate.
-        if (state.loaded) renderMessages();
+    if (isGroup()) {
+      // Groups can grow by several people: greet everyone new in one toast.
+      const before = new Set(state.renderedMemberIds);
+      const newcomers = state.room.members.filter((m) => !before.has(m.id) && m.id !== state.member.id);
+      state.renderedMemberIds = state.room.members.map((m) => m.id);
+      if (newcomers.length && state.loaded) {
+        toast(newcomers.length === 1
+          ? `${newcomers[0].name} joined the group ${newcomers[0].emoji}`
+          : `${newcomers.length} bees joined the group 🐝`, '');
+        // Keeps the empty state, sender names and avatars in step with the new roster.
+        renderMessages();
+        scrollToBottom(false);
         markRead(true);
+      }
+    } else {
+      const p = partner();
+      const pId = p ? p.id : null;
+      if (state.renderedPartnerId !== pId) {
+        state.renderedPartnerId = pId;
+        if (p) {
+          toast(`${p.name} joined the swarm ${p.emoji}`, '');
+          // The empty-state copy changes now that they're here; a light re-render keeps it accurate.
+          if (state.loaded) renderMessages();
+          markRead(true);
+        }
       }
     }
     hide(els.joinBanner);
@@ -1062,6 +1156,22 @@
 
   function renderHeader() {
     if (!state.room || !state.member) return;
+    els.input.placeholder = isGroup() ? 'Message the group…' : 'Message your person…';
+    if (isGroup()) {
+      // Groups show the swarm name and how many people are around right now.
+      const members = state.room.members;
+      const othersOnline = state.connected ? otherMembers().filter((m) => isOnline(m.id)).length : 0;
+      const onlineCount = state.connected ? members.filter((m) => isOnline(m.id)).length : 0;
+      els.hdrAvatar.textContent = GROUP_FACE;
+      els.hdrAvatar.style.background = GROUP_COLOR;
+      els.hdrName.textContent = state.room.name || 'the group';
+      els.hdrStatusDot.classList.toggle('on', othersOnline > 0);
+      if (members.length <= 1) els.hdrStatusText.textContent = 'invite pending';
+      else if (!state.connected) els.hdrStatusText.textContent = `${members.length} members · reconnecting…`;
+      else if (othersOnline === 0) els.hdrStatusText.textContent = `${members.length} members · just you online`;
+      else els.hdrStatusText.textContent = `${onlineCount} of ${members.length} online`;
+      return;
+    }
     const p = partner();
     if (p) {
       els.hdrAvatar.textContent = p.emoji;
@@ -1102,14 +1212,29 @@
     els.sideRoomName.textContent = state.room.name;
     els.sideCodeText.textContent = state.room.code;
     const rows = [];
-    rows.push(memberRow(state.member, { isMe: true, online: true }));
-    const p = partner();
-    if (p) rows.push(memberRow(p, { online: state.connected && isOnline(p.id) }));
-    else {
-      rows.push(el('li', { class: 'member-empty' },
-        el('span', { 'aria-hidden': 'true', text: '＋' }),
-        el('span', { text: 'one more bee fits. send the link.' }),
-      ));
+    if (isGroup()) {
+      // Everyone in the group, in the order they joined (me gets the "you" tag).
+      for (const m of state.room.members) {
+        const mine = m.id === state.member.id;
+        rows.push(memberRow(m, { isMe: mine, online: state.connected ? (mine || isOnline(m.id)) : false }));
+      }
+      const left = seatsLeft();
+      if (left > 0) {
+        rows.push(el('li', { class: 'member-empty' },
+          el('span', { 'aria-hidden': 'true', text: '＋' }),
+          el('span', { text: `${plural(left, 'spot', 'spots')} left. send the link.` }),
+        ));
+      }
+    } else {
+      rows.push(memberRow(state.member, { isMe: true, online: true }));
+      const p = partner();
+      if (p) rows.push(memberRow(p, { online: state.connected && isOnline(p.id) }));
+      else {
+        rows.push(el('li', { class: 'member-empty' },
+          el('span', { 'aria-hidden': 'true', text: '＋' }),
+          el('span', { text: 'one more bee fits. send the link.' }),
+        ));
+      }
     }
     els.sideMembers.replaceChildren(...rows);
     updateInviteVisibility();
@@ -1124,16 +1249,21 @@
     // Sidebar invite card.
     const qrFrame = $('.qr-frame', els.sideInvite);
     const actions = $('.side-invite-actions', els.sideInvite);
+    const group = isGroup();
     if (full) {
       els.sideInvite.classList.add('is-joined');
       qrFrame.hidden = true;
       actions.hidden = true;
-      els.sideInviteCopy.textContent = 'You two are in. This swarm is full — and private.';
+      els.sideInviteCopy.textContent = group
+        ? `All ${roomCap()} bees are in. This group is full.`
+        : 'You two are in. This swarm is full — and private.';
     } else {
       els.sideInvite.classList.remove('is-joined');
       qrFrame.hidden = false;
       actions.hidden = false;
-      els.sideInviteCopy.textContent = 'Scan or send the link. Only one more bee fits.';
+      els.sideInviteCopy.textContent = group
+        ? `Scan or send the link. ${plural(seatsLeft(), 'spot', 'spots')} left.`
+        : 'Scan or send the link. Only one more bee fits.';
     }
     hide(els.joinBanner);
   }
@@ -1153,11 +1283,19 @@
   function renderInviteModal() {
     if (!state.room) return;
     const full = isFull();
+    const group = isGroup();
+    const cap = roomCap();
     els.inviteModal.classList.toggle('is-full', full);
     if (full) {
       els.inviteKicker.textContent = 'full house';
-      els.inviteTitle.textContent = 'your swarm is complete.';
-      els.inviteModalSub.textContent = 'Two bees, one private chat. Nobody else can join — not even with the link.';
+      els.inviteTitle.textContent = group ? 'your group is complete.' : 'your swarm is complete.';
+      els.inviteModalSub.textContent = group
+        ? `All ${cap} bees are in. This group is full — nobody else can join, even with the link.`
+        : 'Two bees, one private chat. Nobody else can join — not even with the link.';
+    } else if (group) {
+      els.inviteKicker.textContent = `${plural(seatsLeft(), 'spot', 'spots')} left`;
+      els.inviteTitle.textContent = 'Get them in here.';
+      els.inviteModalSub.textContent = `Send this link or QR to a friend. Anyone in the group can invite until all ${cap} spots are filled.`;
     } else {
       els.inviteKicker.textContent = 'one more bee fits';
       els.inviteTitle.textContent = 'Get them in here.';
@@ -1181,10 +1319,11 @@
       el('img', { class: 'empty-gif', src: gifSrc, alt: '', width: 66, height: 66 }),
     );
     wrap.append(art);
+    const group = isGroup();
     if (p) {
       wrap.append(
         el('h3', { text: "it's quiet in here." }),
-        el('p', { text: `Say hi to ${p.name} 👋 or break the ice with a reaction GIF.` }),
+        el('p', { text: group ? 'Say hi to the group 👋 or break the ice with a reaction GIF.' : `Say hi to ${p.name} 👋 or break the ice with a reaction GIF.` }),
         el('div', { class: 'empty-actions' },
           el('button', { class: 'btn btn-acid btn-sm', type: 'button', dataset: { action: 'open-gifs' }, text: 'Send a GIF' }),
           el('button', { class: 'btn btn-cream btn-sm', type: 'button', dataset: { action: 'open-photo' }, text: 'Send a pic' }),
@@ -1193,7 +1332,9 @@
     } else {
       wrap.append(
         el('h3', { text: "it's quiet. for now." }),
-        el('p', { text: `Your swarm "${state.room.name}" is ready and waiting. Send your person the invite link and this whole place lights up.` }),
+        el('p', { text: group
+          ? `Your group "${state.room.name}" is ready and waiting. Send the invite link to the first few bees and this whole place lights up — up to ${roomCap()} can join.`
+          : `Your swarm "${state.room.name}" is ready and waiting. Send your person the invite link and this whole place lights up.` }),
         el('div', { class: 'empty-actions' },
           el('button', { class: 'btn btn-acid btn-sm', type: 'button', dataset: { action: 'copy-invite' }, text: 'Copy invite link' }),
           el('button', { class: 'btn btn-cream btn-sm', type: 'button', dataset: { action: 'share-invite' }, text: 'Share invite' }),
@@ -1218,9 +1359,9 @@
     return frag;
   }
 
-  function ticksSvg(read) {
+  function ticksSvg(read, label) {
     if (read) {
-      return el('span', { class: 'ticks is-read', 'aria-label': 'Read' },
+      return el('span', { class: 'ticks is-read', 'aria-label': label || 'Read' },
         el('svg', { viewBox: '0 0 24 24', html: '<path d="M2.5 12.5 7 17l8.5-9M11.5 15.5l2 2L22 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>' }),
       );
     }
@@ -1229,15 +1370,26 @@
     );
   }
 
+  /** Who has read a message of mine: all others = double tick; in groups a partial "2/5 read" shows too. */
+  function readInfo(createdAt) {
+    const others = otherMembers();
+    const readCount = others.filter((m) => (m.lastReadAt || 0) >= createdAt).length;
+    const read = others.length > 0 && readCount === others.length;
+    const allLabel = isGroup() ? 'Read by everyone' : 'Read';
+    return { read, readCount, otherCount: others.length, label: read ? allLabel : 'Sent' };
+  }
+
   function buildMeta(message, mine) {
     if (message.pending) {
       return el('div', { class: 'msg-meta' }, el('span', { class: 'sending', text: message.failed ? 'not sent' : 'sending…' }));
     }
     const meta = el('div', { class: 'msg-meta' }, el('span', { text: timeLabel(message.createdAt) }));
     if (mine) {
-      const p = partner();
-      const read = !!(p && (p.lastReadAt || 0) >= message.createdAt);
-      meta.append(ticksSvg(read));
+      const info = readInfo(message.createdAt);
+      meta.append(ticksSvg(info.read, info.label));
+      if (isGroup() && info.readCount > 0 && !info.read) {
+        meta.append(el('span', { class: 'read-count', text: `${info.readCount}/${info.otherCount} read` }));
+      }
     }
     return meta;
   }
@@ -1295,6 +1447,7 @@
     container.replaceChildren();
     state.lastRenderedDay = null;
     state.renderedPartnerId = (partner() || {}).id || null;
+    state.renderedMemberIds = state.room.members.map((m) => m.id);
 
     if (!state.loaded && state.messages.length === 0) {
       container.append(el('div', { class: 'empty-state' }, el('p', { text: 'loading your swarm…' })));
@@ -1377,33 +1530,54 @@
   }
 
   function updateReadTicks() {
-    if (!state.member) return;
-    const p = partner();
-    if (!p) return;
-    const readAt = p.lastReadAt || 0;
+    if (!state.member || !state.room) return;
+    const group = isGroup();
     $$('.msg-row.is-mine', els.messages).forEach((row) => {
       const meta = $('.msg-meta', row);
       if (!meta || $('.sending', meta)) return;
       const createdAt = Number(row.dataset.createdAt) || 0;
-      const next = buildMeta({ createdAt, pending: false }, true);
-      if (readAt >= createdAt && !$('.ticks.is-read', meta)) meta.replaceWith(next);
+      const info = readInfo(createdAt);
+      const ticks = $('.ticks', meta);
+      if (ticks) ticks.replaceWith(ticksSvg(info.read, info.label));
+      let count = $('.read-count', meta);
+      if (group && info.readCount > 0 && !info.read) {
+        if (!count) { count = el('span', { class: 'read-count' }); meta.append(count); }
+        count.textContent = `${info.readCount}/${info.otherCount} read`;
+      } else if (count) {
+        count.remove();
+      }
     });
   }
 
   function renderTypingRow() {
-    if (!state.loaded) return;
+    if (!state.loaded || !state.member) return;
     const container = els.messages;
     const existing = $('#typing-row', container);
-    const p = partner();
-    const showTyping = !!(state.partnerTyping && p && container.querySelector('.msg-row'));
+    const typers = [...state.typing.keys()]
+      .filter((id) => id !== state.member.id)
+      .map((id) => memberById(id))
+      .filter(Boolean);
+    const showTyping = !!(typers.length && container.querySelector('.msg-row'));
     if (!showTyping) {
       if (existing) existing.remove();
       return;
     }
-    const node = existing || el('div', { class: 'typing-row', id: 'typing-row', 'aria-label': `${p.name} is typing` });
+    const names = typers.map((m) => m.name);
+    const who = typers.length === 1
+      ? `${names[0]} is typing`
+      : typers.length === 2
+        ? `${names[0]} and ${names[1]} are typing`
+        : `${names[0]}, ${names[1]} +${typers.length - 2} are typing`;
+    const label = typers.length === 1 ? `${names[0]} is typing` : `${typers.length} people are typing`;
+    const node = existing || el('div', { class: 'typing-row', id: 'typing-row' });
+    node.setAttribute('aria-label', label);
+    // One face per typer (up to three, stacked), then the bubble with their names.
     node.replaceChildren(
-      el('div', { class: 'avatar msg-avatar', style: `background:${p.color}`, 'aria-hidden': 'true', text: p.emoji }),
-      el('div', { class: 'typing-bubble' }, el('i'), el('i'), el('i')),
+      ...typers.slice(0, 3).map((m) => el('div', { class: 'avatar msg-avatar', style: `background:${m.color}`, 'aria-hidden': 'true', text: m.emoji })),
+      el('div', { class: 'typing-bubble' },
+        el('span', { class: 'typing-who', text: who }),
+        el('i'), el('i'), el('i'),
+      ),
     );
     container.append(node); // always last
   }
@@ -2067,6 +2241,8 @@
     state.member = null;
     state.messages = [];
     state.loaded = false;
+    state.renderedMemberIds = [];
+    state.renderedPartnerId = null;
     showLanding({ tab: 'create' });
   }
   els.menuNew.addEventListener('click', startAnotherSwarm);
@@ -2142,14 +2318,17 @@
     setFormError(els.createError, '');
     const hostName = els.createName.value.trim();
     const roomName = els.createRoom.value.trim();
+    // The Duo / Group picker is cloud-only (the Node relay still makes two-person swarms).
+    const checkedKind = els.createKinds.find((input) => input.checked);
+    const kind = MODE === 'cloud' && checkedKind ? checkedKind.value : 'duo';
     if (!hostName) {
-      setFormError(els.createError, 'Add your name so your friend knows who is buzzing.');
+      setFormError(els.createError, 'Add your name so everyone knows who is buzzing.');
       els.createName.focus();
       return;
     }
     setLoading(els.createSubmit, true, 'Summoning bees…');
     try {
-      const data = await transport.createRoom(hostName, roomName);
+      const data = await transport.createRoom(hostName, roomName, kind);
       els.createForm.reset();
       await enterChat({ room: data.room, member: data.member, token: data.token });
     } catch (err) {
@@ -2255,6 +2434,8 @@
 
   async function boot() {
     transport = MODE === 'cloud' ? window.SwarmCloudTransport(CLOUD_CONFIG) : relayTransport;
+    // Duo / Group choice only exists in cloud mode; the relay keeps making private duos.
+    if (MODE === 'cloud' && els.kindPicker) show(els.kindPicker);
     setTab('create');
     renderGifGrid();
     loadGifCatalog().then(() => { if (!els.gifLayer.hidden) renderGifGrid(); });

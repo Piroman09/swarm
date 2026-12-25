@@ -376,6 +376,37 @@ svg { display: block; }
 }
 .auth-head p { margin-top: 10px; color: var(--ink-60); font-size: 15px; line-height: 1.45; }
 
+/* Duo / Group choice (cloud mode only) */
+.kind-picker { border: 0; padding: 0; margin: 18px 0 0; min-width: 0; }
+.kind-picker legend { padding: 0; margin-bottom: 7px; }
+.kind-options { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.kind-option { position: relative; display: block; cursor: pointer; }
+.kind-option input {
+  position: absolute; width: 1px; height: 1px;
+  opacity: 0; pointer-events: none;
+}
+.kind-card {
+  display: flex; align-items: flex-start; gap: 8px;
+  height: 100%;
+  padding: 11px 10px 12px;
+  background: var(--white);
+  border: 2.5px solid var(--ink);
+  border-radius: 15px;
+  transition: background 0.16s ease, box-shadow 0.16s ease, transform 0.16s var(--ease-pop);
+}
+.kind-emoji { flex: 0 0 auto; font-size: 21px; line-height: 1.05; }
+.kind-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.kind-text strong { font-size: 15px; line-height: 1.1; }
+.kind-text small { font-size: 11.5px; line-height: 1.3; font-weight: 500; color: var(--ink-60); }
+.kind-option:hover .kind-card { background: #fffef7; }
+.kind-option input:checked + .kind-card {
+  background: var(--acid);
+  box-shadow: 3px 3px 0 var(--ink);
+  transform: translate(-1px, -1px);
+}
+.kind-option input[value="group"]:checked + .kind-card { background: var(--pink); }
+.kind-option input:focus-visible + .kind-card { outline: 3px solid var(--ink); outline-offset: 2px; }
+
 .field { display: block; margin-top: 18px; }
 .field-label {
   display: flex; align-items: baseline; gap: 8px;
@@ -428,7 +459,7 @@ svg { display: block; }
   font-size: 14px; font-weight: 600;
   box-shadow: 3px 3px 0 var(--ink);
 }
-.invite-preview-faces { display: flex; }
+.invite-preview-faces { display: flex; flex: 0 0 auto; padding-left: 5px; }
 .invite-preview-faces span {
   display: grid; place-items: center;
   width: 30px; height: 30px; border-radius: 50%;
@@ -436,6 +467,7 @@ svg { display: block; }
   font-size: 15px;
 }
 .invite-preview-faces span + span { margin-left: -7px; }
+.invite-preview p { min-width: 0; }
 
 /* Floating chatter around the card */
 .float-sticker, .float-bubble { position: absolute; z-index: 3; pointer-events: none; }
@@ -952,6 +984,7 @@ svg { display: block; }
 .msg-meta .ticks { display: inline-flex; }
 .msg-meta .ticks svg { width: 15px; height: 15px; }
 .msg-meta .ticks.is-read { color: var(--blue); }
+.msg-meta .read-count { font-size: 10.5px; font-weight: 600; color: var(--ink-40); margin-left: 1px; }
 .msg-meta .sending { opacity: 0.6; animation: blink 1s ease-in-out infinite; }
 @keyframes blink { 50% { opacity: 0.25; } }
 
@@ -968,22 +1001,32 @@ svg { display: block; }
 .typing-row {
   display: flex; align-items: flex-end; gap: 8px;
   align-self: flex-start;
+  max-width: 100%;
   margin-top: 8px;
 }
+.typing-row .msg-avatar + .msg-avatar { margin-left: -14px; }
 .typing-bubble {
   display: inline-flex; align-items: center; gap: 4px;
-  padding: 12px 15px;
+  min-width: 0;
+  padding: 11px 14px;
   background: var(--paper);
   border: 2.5px solid var(--ink);
   border-radius: 18px 18px 18px 5px;
   box-shadow: 3px 3px 0 var(--ink);
 }
+.typing-bubble .typing-who {
+  min-width: 0; max-width: min(44vw, 230px);
+  margin-right: 5px;
+  font-size: 12.5px; font-weight: 600; line-height: 1.2; color: var(--ink-60);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .typing-bubble i {
+  flex: 0 0 auto;
   width: 7px; height: 7px; border-radius: 50%; background: var(--ink);
   animation: typing 1.1s infinite ease-in-out;
 }
-.typing-bubble i:nth-child(2) { animation-delay: 0.15s; }
-.typing-bubble i:nth-child(3) { animation-delay: 0.3s; }
+.typing-bubble i:nth-of-type(2) { animation-delay: 0.15s; }
+.typing-bubble i:nth-of-type(3) { animation-delay: 0.3s; }
 @keyframes typing {
   0%, 60%, 100% { transform: translateY(0); opacity: 0.4; }
   30% { transform: translateY(-4px); opacity: 1; }

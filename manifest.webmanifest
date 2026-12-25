@@ -1,7 +1,7 @@
 {
-  "name": "Swarm — chat for two",
+  "name": "Swarm — private chat for two or twelve",
   "short_name": "Swarm",
-  "description": "A private chat for two. Texts, pics and reaction GIFs for you and your favorite person.",
+  "description": "Private duos for two, group swarms for up to twelve. Texts, pics and reaction GIFs.",
   "id": "./",
   "start_url": "./?source=pwa",
   "scope": "./",
@@ -23,7 +23,7 @@
     {
       "name": "Start a new swarm",
       "short_name": "New swarm",
-      "description": "Create a fresh private chat for two",
+      "description": "Create a fresh duo or group swarm",
       "url": "./?source=shortcut",
       "icons": [{ "src": "./icons/icon-96.png", "sizes": "96x96", "type": "image/png" }]
     }

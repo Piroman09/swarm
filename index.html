@@ -17,8 +17,8 @@
     })();
   </script>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>swarm — chat for two</title>
-  <meta name="description" content="Swarm is a private chat for two. Texts, pics and reaction GIFs for you and your favorite person. No feed, no followers, no group chat chaos.">
+  <title>swarm — private chat for two or up to twelve</title>
+  <meta name="description" content="Swarm is a private chat for two — or a group of up to twelve. Texts, pics and reaction GIFs for your favorite person or your whole crew. No feed, no followers.">
   <meta name="theme-color" content="#E1FF3D">
   <meta name="color-scheme" content="light">
   <meta name="mobile-web-app-capable" content="yes">
@@ -27,8 +27,8 @@
   <meta name="apple-mobile-web-app-title" content="Swarm">
 
   <meta property="og:type" content="website">
-  <meta property="og:title" content="swarm — two phones. one swarm.">
-  <meta property="og:description" content="A private chat for two. Texts, pics and reaction GIFs that actually hit.">
+  <meta property="og:title" content="swarm — two phones. or twelve. one swarm.">
+  <meta property="og:description" content="Private duos for two, group swarms for up to twelve. Texts, pics and reaction GIFs that actually hit.">
   <meta property="og:image" content="./og-image.png">
   <meta name="twitter:card" content="summary_large_image">
 
@@ -52,16 +52,16 @@
       <span>swarm</span>
     </a>
     <div class="header-actions">
-      <span class="header-note">private chat for two</span>
+      <span class="header-note">private chat for two or twelve</span>
       <button class="btn btn-ghost btn-sm" id="header-join-btn" type="button">Have a code?</button>
     </div>
   </header>
 
   <main class="hero">
     <section class="hero-copy" aria-labelledby="hero-title">
-      <p class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span> a private chat for two</p>
-      <h1 id="hero-title">two phones.<br>one <span class="hl">swarm<svg class="hl-spark" viewBox="0 0 40 40" aria-hidden="true"><path d="M20 2c1.6 8.3 4.2 12.4 9 15.4-4.8 3-7.4 7.1-9 15.4-1.6-8.3-4.2-12.4-9-15.4 4.8-3 7.4-7.1 9-15.4Z" fill="currentColor"/></svg></span></h1>
-      <p class="lede">Texts, pics and reaction GIFs for you and your one favorite person. No feed. No followers. No 47 unread group chats.</p>
+      <p class="eyebrow"><span class="pulse-dot" aria-hidden="true"></span> private chat for two — or up to twelve</p>
+      <h1 id="hero-title">two phones.<br>or twelve.<br>one <span class="hl">swarm<svg class="hl-spark" viewBox="0 0 40 40" aria-hidden="true"><path d="M20 2c1.6 8.3 4.2 12.4 9 15.4-4.8 3-7.4 7.1-9 15.4-1.6-8.3-4.2-12.4-9-15.4 4.8-3 7.4-7.1 9-15.4Z" fill="currentColor"/></svg></span></h1>
+      <p class="lede">Texts, pics and reaction GIFs for your favorite person — or your whole crew. Duos stay private at two; groups fit up to twelve. No feed. No followers.</p>
 
       <ul class="feature-row" aria-label="What you get">
         <li><span class="tick" aria-hidden="true">✓</span> real-time</li>
@@ -73,8 +73,9 @@
         <div class="face-stack" aria-hidden="true">
           <span style="background:#FFD43B">🐝</span>
           <span style="background:#8BE28B">🐸</span>
+          <span style="background:#C7A6FF">👾</span>
         </div>
-        <p><strong>Swarms are capped at two.</strong><br>Because three is a group chat.</p>
+        <p><strong>Duos lock at two. Groups fit twelve.</strong><br>Pick your swarm when you create it.</p>
       </div>
 
       <div class="hero-stickers" aria-hidden="true">
@@ -99,8 +100,27 @@
         <form id="create-form" class="auth-form" role="tabpanel" aria-labelledby="tab-create" novalidate>
           <div class="auth-head">
             <h2>Start your <span class="squiggle">swarm</span></h2>
-            <p>Name the chat, then send your person one link. That's the whole setup.</p>
+            <p>Pick a duo for two or a group for up to twelve. Name it, then send one link.</p>
           </div>
+          <fieldset class="kind-picker" id="kind-picker" hidden>
+            <legend class="field-label">Swarm type</legend>
+            <div class="kind-options">
+              <label class="kind-option">
+                <input type="radio" name="swarm-kind" value="duo" checked>
+                <span class="kind-card">
+                  <span class="kind-emoji" aria-hidden="true">🐝</span>
+                  <span class="kind-text"><strong>Duo</strong><small>Just the two of you. Private, locks at 2.</small></span>
+                </span>
+              </label>
+              <label class="kind-option">
+                <input type="radio" name="swarm-kind" value="group">
+                <span class="kind-card">
+                  <span class="kind-emoji" aria-hidden="true">👥</span>
+                  <span class="kind-text"><strong>Group</strong><small>Up to 12 people. Anyone in it can invite.</small></span>
+                </span>
+              </label>
+            </div>
+          </fieldset>
           <label class="field">
             <span class="field-label">Your name</span>
             <input id="create-name" name="name" type="text" maxlength="24" autocomplete="given-name" placeholder="e.g. Zoya" enterkeyhint="next" required>
@@ -114,7 +134,7 @@
             <span class="btn-label">Create my swarm</span>
             <span class="btn-arrow" aria-hidden="true">→</span>
           </button>
-          <p class="auth-foot">You'll get a link + QR code to send to your friend.</p>
+          <p class="auth-foot">You'll get a link + QR code to send. In a group, anyone can invite until it's full.</p>
         </form>
 
         <form id="join-form" class="auth-form" role="tabpanel" aria-labelledby="tab-join" hidden novalidate>
@@ -139,7 +159,7 @@
             <span class="btn-label">Join the swarm</span>
             <span class="btn-arrow" aria-hidden="true">→</span>
           </button>
-          <p class="auth-foot">Swarms fit exactly two people. No awkward third wheel energy.</p>
+          <p class="auth-foot">Duos fit exactly two people; groups fit up to twelve. No awkward third wheel energy.</p>
         </form>
       </div>
 
@@ -159,23 +179,23 @@
       <li class="step">
         <span class="step-num">01</span>
         <h3>Make a swarm</h3>
-        <p>Pick a name and a chat name. Takes about four seconds.</p>
+        <p>Pick a duo for two or a group for up to twelve, then name it. Takes about four seconds.</p>
       </li>
       <li class="step">
         <span class="step-num">02</span>
         <h3>Send one link</h3>
-        <p>Copy it, share it, or let your friend scan the QR. One more bee fits.</p>
+        <p>Copy it, share it, or let them scan the QR. One more bee fits a duo; a group has room for eleven.</p>
       </li>
       <li class="step">
         <span class="step-num">03</span>
         <h3>talk nonsense</h3>
-        <p>Pics, GIFs, texts, read receipts. The moment they join, it's locked to you two.</p>
+        <p>Pics, GIFs, texts, read receipts. A duo locks at two; a group stays open until all twelve seats are full.</p>
       </li>
     </ol>
   </section>
 
   <footer class="site-footer">
-    <span>made for two. no notes.</span>
+    <span>made for two. or twelve. no notes.</span>
     <span class="footer-meta">🐝 swarm · texts, pics &amp; reaction GIFs</span>
   </footer>
 </div>

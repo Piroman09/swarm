@@ -270,8 +270,10 @@
       return rpc('swarm_get_preview', { p_code: code }, { anon: true });
     }
 
-    async function createRoom(hostName, roomName) {
-      const data = await rpc('swarm_create_room', { p_host_name: hostName, p_room_name: roomName || null });
+    async function createRoom(hostName, roomName, kind) {
+      const args = { p_host_name: hostName, p_room_name: roomName || null };
+      if (kind) args.p_kind = kind; // 'duo' (default on the server) or 'group'
+      const data = await rpc('swarm_create_room', args);
       if (!data || !data.room || !data.member) throw cloudError('Swarm cloud sent an unexpected reply.', 502);
       return { room: data.room, member: data.member, token: '' };
     }
@@ -406,6 +408,8 @@
       handlers: null,
       session: null, // { code, memberId }
       roomName: 'the swarm',
+      roomKind: 'duo',
+      roomCap: 2,
       roomCreatedAt: 0,
       members: new Map(),
       closed: true,
@@ -597,6 +601,8 @@
       rt.handlers = handlers;
       rt.session = { code: session.code, memberId: session.memberId };
       rt.roomName = (room && room.name) || 'the swarm';
+      rt.roomKind = room && room.kind === 'group' ? 'group' : 'duo';
+      rt.roomCap = Number(room && room.cap) >= 1 ? Math.floor(Number(room.cap)) : (rt.roomKind === 'group' ? 12 : 2);
       rt.roomCreatedAt = (room && room.createdAt) || 0;
       rt.reconnectAttempt = 0;
       rt.closed = false;
@@ -775,11 +781,11 @@
         || old.color !== fresh.color || old.joinedAt !== fresh.joinedAt;
       if (rosterChanged) emitRoom();
       if (mine || !rt.handlers) return;
-      // Read receipts: our partner is looking at the chat.
+      // Read receipts: someone else in the swarm is looking at the chat.
       if ((fresh.lastReadAt || 0) > (old.lastReadAt || 0) && (fresh.lastReadAt || 0) > 0) {
         try { rt.handlers.onRead({ userId: fresh.id, at: fresh.lastReadAt }); } catch { /* ignore */ }
       }
-      // Last seen: the partner went to the background.
+      // Last seen: someone went to the background.
       if ((fresh.lastSeenAt || 0) > (old.lastSeenAt || 0) && (fresh.lastSeenAt || 0) > 0) {
         emitPresence({ [fresh.id]: fresh.lastSeenAt });
       }
@@ -801,6 +807,10 @@
     function mergeMembers(room) {
       if (!room) return;
       if (room.name) rt.roomName = room.name;
+      if (room.kind) {
+        rt.roomKind = room.kind === 'group' ? 'group' : 'duo';
+        rt.roomCap = Number(room.cap) >= 1 ? Math.floor(Number(room.cap)) : (rt.roomKind === 'group' ? 12 : 2);
+      }
       if (room.createdAt) rt.roomCreatedAt = room.createdAt;
       for (const m of room.members || []) {
         const known = rt.members.get(m.id);
@@ -816,8 +826,8 @@
       if (!rt.handlers || !rt.session) return;
       const members = [...rt.members.values()].sort((a, b) => (a.joinedAt - b.joinedAt) || (a.id < b.id ? -1 : 1));
       const room = {
-        code: rt.session.code, name: rt.roomName, createdAt: rt.roomCreatedAt,
-        full: members.length >= 2, members, you: rt.session.memberId,
+        code: rt.session.code, name: rt.roomName, kind: rt.roomKind, cap: rt.roomCap, createdAt: rt.roomCreatedAt,
+        full: members.length >= rt.roomCap, members, you: rt.session.memberId,
       };
       try { rt.handlers.onMembers(room); } catch { /* ignore */ }
     }
